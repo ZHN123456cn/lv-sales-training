@@ -2,6 +2,9 @@
 
 可重复执行（幂等）：MySQL 用 INSERT ... ON DUPLICATE KEY UPDATE，Chroma upsert。
 
+注意：本脚本导入原始 qwen3 语义向量。当前知识库已切换为离线哈希 embedding，
+如需重建请运行 rebuild_chroma.py（本脚本仅保留历史迁移记录用途）。
+
 用法：
     python backend/scripts/migrate_to_mysql_chroma.py
 """

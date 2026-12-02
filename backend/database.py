@@ -312,13 +312,15 @@ def _get_chroma():
 
 
 def vector_search(query: str, n_results: int = 5) -> list[dict]:
-    """用 Chroma 自带的 embedding 函数检索（需本地 embedding 可用）。
+    """用离线哈希 embedding 检索（无需外部服务/模型下载）。
 
-    若首次使用空结果，说明未提供 embedding function——调用方应改用
-    vector_search_by_embedding() 传入向量。
+    知识库已统一为哈希 embedding（见 backend/embedding.py）。
+    若将来切换到 Ollama 等语义 embedding，需同时重建整库。
     """
-    col = _get_chroma().get_or_create_collection(CHROMA_COLLECTION)
-    results = col.query(query_texts=[query], n_results=n_results)
+    from .embedding import embed_text
+
+    col = _get_chroma().get_collection(CHROMA_COLLECTION)
+    results = col.query(query_embeddings=[embed_text(query)], n_results=n_results)
     hits = []
     for i, cid in enumerate(results["ids"][0]):
         hits.append({
@@ -331,7 +333,11 @@ def vector_search(query: str, n_results: int = 5) -> list[dict]:
 
 
 def vector_search_by_embedding(embedding: list[float], n_results: int = 5) -> list[dict]:
-    """用外部传入的向量检索（如 Ollama qwen3-embedding 1024 维）。"""
+    """用外部传入的向量检索（需与知识库同为哈希 embedding，1024 维）。"""
+    from .embedding import VECTOR_DIM
+
+    if len(embedding) != VECTOR_DIM:
+        raise ValueError(f"embedding 维度应为 {VECTOR_DIM}，实际 {len(embedding)}")
     col = _get_chroma().get_collection(CHROMA_COLLECTION)
     results = col.query(query_embeddings=[embedding], n_results=n_results)
     hits = []
