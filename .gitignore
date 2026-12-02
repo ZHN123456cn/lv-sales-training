@@ -16,5 +16,6 @@ __pycache__/
 .env.*
 !.env.example
 *.sqlite3
+data/chroma_db/
 /*.docx
 .workbuddy/
