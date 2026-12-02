@@ -56,28 +56,22 @@ class EvaluateRequest(BaseModel):
 
 @router.get("/scenarios")
 async def scenarios():
-    """列出所有可用模拟场景（优先 MySQL，失败降级到内置场景）。"""
-    try:
-        rows = db.list_scenarios()
-        if rows:
-            return {
-                "scenarios": [
-                    {
-                        "id": r["scenario_id"],
-                        "title": r["name"],
-                        "icon": "🎯",
-                        "description": r.get("description", ""),
-                        "training_goal": r.get("training_goal", ""),
-                        "key_skills": r.get("key_skills", ""),
-                        "difficulty": r.get("difficulty", ""),
-                        "source": "mysql",
-                    }
-                    for r in rows
-                ]
-            }
-    except Exception:  # noqa: BLE001 - DB 不可用时降级
-        pass
+    """列出可用模拟场景。
+
+    以内置场景为准：start/evaluate 用内置 ID（first_time 等）构建 prompt，
+    MySQL 里的场景是历史迁移数据，ID 不同，不能作为 start 的选项返回。
+    MySQL 场景通过 /api/scenarios/db 单独暴露供管理/展示用。
+    """
     return {"scenarios": list_scenarios(), "source": "builtin"}
+
+
+@router.get("/scenarios/db")
+async def scenarios_from_db():
+    """从 MySQL 读取历史场景定义（管理/展示用，不作为培训入口）。"""
+    try:
+        return {"scenarios": db.list_scenarios(), "source": "mysql"}
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=503, detail=f"MySQL 不可用：{exc}")
 
 
 @router.post("/start")
@@ -245,7 +239,11 @@ async def evaluate(
             db_sid, trainee_id = int(row[0]), int(row[1])
             import re
 
-            score_match = re.search(r"(?:总分|总评|总计)[^\d]{0,10}(\d+(?:\.\d+)?)", evaluation)
+            # 教练报告格式：### 综合得分：9 / 50 分
+            # 也兼容"总分/总评/总计"等写法
+            score_match = re.search(
+                r"(?:综合得分|总分|总评|总计)[^\d]{0,10}(\d+(?:\.\d+)?)", evaluation
+            )
             total_score = float(score_match.group(1)) if score_match else None
             db_report_id = db.save_coach_report(
                 db_sid, trainee_id, scenario.id, evaluation, total_score

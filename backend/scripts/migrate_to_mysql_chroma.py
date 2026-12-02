@@ -36,7 +36,7 @@ CHROMA_COLLECTION = "lv_sales_training_rag"
 
 DDL = """
 CREATE TABLE IF NOT EXISTS sales_trainees (
-  trainee_id INT PRIMARY KEY,
+  trainee_id INT AUTO_INCREMENT PRIMARY KEY,
   name VARCHAR(200) NOT NULL UNIQUE,
   class_name VARCHAR(200),
   created_at DATETIME
@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS customer_profiles (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS sessions (
-  session_id INT PRIMARY KEY,
+  session_id INT AUTO_INCREMENT PRIMARY KEY,
   trainee_id INT NOT NULL,
   scenario_id VARCHAR(100) NOT NULL,
   customer_profile_id VARCHAR(100) NOT NULL,
@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS turns (
-  turn_id INT PRIMARY KEY,
+  turn_id INT AUTO_INCREMENT PRIMARY KEY,
   session_id INT NOT NULL,
   turn_index INT NOT NULL,
   sales_message TEXT,
@@ -107,7 +107,7 @@ CREATE TABLE IF NOT EXISTS turns (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS coach_reports (
-  report_id INT PRIMARY KEY,
+  report_id INT AUTO_INCREMENT PRIMARY KEY,
   trainee_id INT NOT NULL,
   scenario_id VARCHAR(100) NOT NULL,
   session_id INT NOT NULL,
