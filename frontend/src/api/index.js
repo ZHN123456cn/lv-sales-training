@@ -25,11 +25,16 @@ async function request(path, options = {}) {
 
 // ----- Sessions -----
 export const sessionApi = {
-  list: () => request('/sessions'),
+  // 默认从 MySQL 训练库读取（source=mysql），可传 source='file' 切回 JSON 会话
+  list: (source = 'mysql') => request(`/sessions?source=${source}`),
   create: (workDir) =>
     request('/sessions', { method: 'POST', body: JSON.stringify({ work_dir: workDir }) }),
   get: (id) => request(`/sessions/${id}`),
   delete: (id) => request(`/sessions/${id}`, { method: 'DELETE' }),
+  // MySQL 训练会话详情（含对话轮次 + 教练报告）
+  getDb: (id) => request(`/sessions/${id}/db`),
+  // 按学员姓名查历史报告
+  traineeReports: (name) => request(`/sessions/trainee/${encodeURIComponent(name)}/reports`),
 }
 
 // ----- Agents -----
@@ -55,6 +60,16 @@ export const trainingApi = {
     request('/training/start', { method: 'POST', body: JSON.stringify(data) }),
   evaluate: (data) =>
     request('/training/evaluate', { method: 'POST', body: JSON.stringify(data) }),
+}
+
+// ----- Knowledge (Chroma 向量检索) -----
+export const knowledgeApi = {
+  stats: () => request('/knowledge/stats'),
+  search: (query, embedding = null, topK = 5) =>
+    request('/knowledge/search', {
+      method: 'POST',
+      body: JSON.stringify({ query, embedding, top_k: topK }),
+    }),
 }
 
 // ----- Health -----

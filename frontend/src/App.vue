@@ -28,6 +28,8 @@ const studentInfo = ref({ name: '', id: '' })
 const scenarios = ref([])
 const currentScenario = ref(null)
 const sessionId = ref(null)
+const dbSessionId = ref(null)  // MySQL 训练会话 ID（与 JSON session 双写关联）
+const dbStatus = ref({ mysql: 'unknown', chroma: null })
 
 // ----- 对话 -----
 const messages = reactive([])
@@ -60,8 +62,12 @@ let healthCheckInterval = null
 
 async function checkHealth() {
   try {
-    await healthApi.check()
+    const data = await healthApi.check()
     connected.value = true
+    dbStatus.value = {
+      mysql: data.mysql || 'unknown',
+      chroma: data.chroma?.count ?? null,
+    }
     if (error.value && error.value.includes('连接')) error.value = null
   } catch {
     connected.value = false
@@ -101,6 +107,8 @@ async function startScenario(scenarioId) {
       scenario_id: scenarioId,
     })
     sessionId.value = data.session_id
+    dbSessionId.value = data.db_session_id || null
+    if (data.db_warning) console.warn('训练会话落库失败:', data.db_warning)
     // 客户开场消息
     messages.splice(0, messages.length)
     messages.push({
@@ -216,6 +224,8 @@ async function endPractice() {
       scenario_id: currentScenario.value.id,
     })
     evaluation.value = data.evaluation
+    if (data.db_warning) console.warn('教练报告落库失败:', data.db_warning)
+    if (data.db_report_id) console.info('报告已落库 ID:', data.db_report_id)
   } catch (e) {
     error.value = e.message
     evaluation.value = '⚠️ ' + e.message
@@ -228,6 +238,7 @@ async function endPractice() {
 function restartTraining() {
   messages.splice(0, messages.length)
   sessionId.value = null
+  dbSessionId.value = null
   currentScenario.value = null
   evaluation.value = ''
   error.value = null
@@ -276,9 +287,15 @@ const headerTitle = computed(() => {
             </svg>
             结束演练
           </button>
-          <div class="status-badge">
+          <div
+            class="status-badge"
+            :title="`MySQL: ${dbStatus.mysql} · Chroma: ${dbStatus.chroma ?? 'N/A'} 条向量`"
+          >
             <span class="status-dot" :class="{ active: connected }"></span>
             {{ connected ? '已连接' : '未连接' }}
+            <span v-if="dbStatus.chroma !== null" style="opacity:.7; margin-left:4px;">
+              · {{ dbStatus.chroma }} 条知识
+            </span>
           </div>
         </div>
       </header>
