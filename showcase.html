@@ -1,0 +1,928 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LV 销售培训 Agent | 多智能体协作 · RAG · 评测</title>
+<meta name="description" content="一个手写 ReAct 引擎驱动的销售培训系统：顾客模拟与教练评估两个 AI Agent 协作，学员在中间完成销售演练，配合四路 RAG 检索与可复现的 A/B 评测。">
+<meta property="og:title" content="LV 销售培训 Agent">
+<meta property="og:description" content="两个 AI Agent 串起销售演练闭环，引擎、检索与评测全部自研。">
+<meta property="og:type" content="website">
+<style>
+  :root{
+    --paper:#f4f0e8;
+    --paper-deep:#eae3d7;
+    --ink:#211d18;
+    --muted:#6b6459;
+    --line:#d5ccbd;
+    --gold:#a27c48;
+    --gold-deep:#7a5a2e;
+    --wine:#6f2526;
+    --night:#24211d;
+    --night-soft:#34302a;
+    --night-text:#f6f1e7;
+    --serif:Georgia,"Songti SC","STSong","SimSun",serif;
+    --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    --mono:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,monospace;
+  }
+
+  *,*::before,*::after{box-sizing:border-box}
+  html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+  body{
+    margin:0;
+    background:var(--paper);
+    color:var(--ink);
+    font-family:var(--sans);
+    font-size:16px;
+    line-height:1.7;
+    -webkit-font-smoothing:antialiased;
+    text-rendering:optimizeLegibility;
+  }
+  img{max-width:100%}
+  a{color:inherit;text-decoration:none}
+  button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+  ::selection{background:var(--wine);color:var(--paper)}
+  :focus-visible{outline:2px solid var(--wine);outline-offset:4px}
+
+  .skip-link{
+    position:absolute;left:16px;top:-64px;z-index:100;
+    padding:10px 16px;background:var(--ink);color:#fffdf8;font-size:.8rem;
+  }
+  .skip-link:focus{top:12px}
+
+  .wrap{
+    width:min(1280px,calc(100% - clamp(40px,10vw,144px)));
+    margin-inline:auto;
+  }
+
+  section[id],figure[id]{scroll-margin-top:84px}
+</style>
+</head>
+<body id="top">
+<a class="skip-link" href="#main">跳到主要内容</a>
+
+<header class="nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="#top" aria-label="回到顶部">
+      <span class="brand-mark" aria-hidden="true">LV</span>
+      <span class="brand-name">销售培训 Agent</span>
+    </a>
+    <nav class="nav-links" aria-label="页面导航">
+      <a href="#system">协作流程</a>
+      <a href="#engine">引擎架构</a>
+      <a href="#rag">检索设计</a>
+      <a href="#evidence">评测证据</a>
+    </nav>
+    <a class="nav-github" href="https://github.com/ZHN123456cn/lv-sales-training" target="_blank" rel="noopener">GitHub</a>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- Hero -->
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow">LV 销售培训 · 多智能体系统</p>
+        <h1 id="hero-title">两个 AI Agent，<br><span class="accent">一场真实接待。</span></h1>
+        <p class="lead">顾客模拟、销售演练、教练评估串成闭环。引擎、检索、工具与评测全部自研，并与 LangGraph 复刻版做可复现的 A/B 对比。</p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" id="heroDemoCta" href="#demo">体验演练<span class="btn-arrow" aria-hidden="true">→</span></a>
+          <a class="btn btn-text" href="#engine">阅读架构</a>
+        </div>
+      </div>
+
+      <div class="demo-column" id="demo">
+        <div class="demo-overline"><span>示例演练 · 首次进店</span><span>DEMO</span></div>
+        <article class="demo-stage" aria-label="销售演练示例">
+          <header class="stage-head">
+            <div class="stage-scenario">
+              <span class="stage-mark" aria-hidden="true">LV</span>
+              <div>
+                <strong>首次进店顾客</strong>
+                <span>拘谨、预算 1-2 万、想找通勤包</span>
+              </div>
+            </div>
+            <span class="stage-state">示例回放</span>
+          </header>
+
+          <div class="dialogue" id="dialogue" aria-live="polite">
+            <div class="msg customer">
+              <span class="msg-name">模拟顾客</span>
+              <p>你好，我就随便看看。</p>
+            </div>
+            <div class="msg advisor">
+              <span class="msg-name">销售学员</span>
+              <p>没关系，您可以先感受一下。第一次来吗？我可以按通勤场景帮您挑。</p>
+            </div>
+            <div class="msg customer">
+              <span class="msg-name">模拟顾客</span>
+              <p>对，第一次来。想找个上班能背的，预算一两万，会不会太贵？</p>
+            </div>
+            <div class="msg advisor">
+              <span class="msg-name">销售学员</span>
+              <p>预算很清晰。通勤更看重自重和容量，我建议先看两款经典帆布系列，再比较皮质款。</p>
+            </div>
+            <div class="msg customer">
+              <span class="msg-name">模拟顾客</span>
+              <p>这么说我敢试了，能拿给我看看吗？</p>
+            </div>
+          </div>
+
+          <div class="coach-slot">
+            <div class="coach-note is-visible" id="coachNote" aria-hidden="false">
+              <div class="coach-label">教练反馈</div>
+              <p>先接住顾客的拘谨，再用场景提问确认预算与用途，推荐有依据。</p>
+              <div class="coach-tags">
+                <span>需求挖掘</span>
+                <span>降低压力</span>
+                <span>推荐有依据</span>
+              </div>
+            </div>
+          </div>
+
+          <footer class="stage-foot">
+            <button class="play-btn" id="playBtn" type="button">重新播放</button>
+            <span>页面内回放 · 真实系统通过 SSE 流式返回</span>
+          </footer>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Metrics -->
+  <section class="metrics" aria-label="项目规模">
+    <div class="wrap metrics-grid">
+      <div class="metric"><strong>3</strong><span>个角色组成训练闭环</span></div>
+      <div class="metric"><strong>4</strong><span>路检索与 RRF 融合</span></div>
+      <div class="metric"><strong>3</strong><span>种 MCP 传输方式</span></div>
+      <div class="metric"><strong>212</strong><span>项 pytest 测试用例</span></div>
+    </div>
+  </section>
+
+  <!-- Agents -->
+  <section class="section" id="system">
+    <div class="wrap">
+      <header class="section-head reveal">
+        <h2>三个角色，一条交接链。</h2>
+        <p>顾客只负责扮演，学员自由输入，教练读取完整对话并按五个维度评分。两个 AI 角色按工作区隔离，通过会话记录与学员交接，而不是共享一段模糊的上下文。</p>
+      </header>
+
+      <ol class="flow reveal">
+        <li>
+          <span class="flow-kicker">顾客模拟</span>
+          <h3>五种画像</h3>
+          <p>从首次进店到高净值客户，按预算、性格与专业度扮演。</p>
+          <span class="flow-handoff">交接 · 场景画像与开场</span>
+        </li>
+        <li>
+          <span class="flow-kicker">销售演练</span>
+          <h3>实时对话</h3>
+          <p>学员自由输入，SSE 流式返回，工具调用过程对前端可见。</p>
+          <span class="flow-handoff">交接 · 完整对话记录</span>
+        </li>
+        <li>
+          <span class="flow-kicker">教练评估</span>
+          <h3>五维评分</h3>
+          <p>接待礼仪、需求挖掘、产品知识、销售技巧、沟通表达。</p>
+          <span class="flow-handoff">产出 · 结构化报告</span>
+        </li>
+      </ol>
+
+      <div class="scenario-block reveal">
+        <h3 class="subhead">五种顾客画像</h3>
+        <ul class="scenario-list">
+          <li><strong>首次进店</strong><span>拘谨，预算 1-2 万，想看通勤包。</span></li>
+          <li><strong>送礼顾客</strong><span>为妻子选生日礼物，关注包装与贺卡。</span></li>
+          <li><strong>资深顾客</strong><span>已有五个 LV 包，直接问限量款。</span></li>
+          <li><strong>高净值客户</strong><span>关注稀缺与定制，期待 VIP 接待。</span></li>
+          <li><strong>犹豫型顾客</strong><span>第三次看同一款，需要专业说服。</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- Engine -->
+  <section class="section" id="engine">
+    <div class="wrap engine-grid">
+      <div class="engine-copy reveal">
+        <h2>引擎不是一行 API 调用。</h2>
+        <p>从消息组装、工具调用到思考块过滤，循环的每一圈都由自己实现。前端看到的流式回答，背后是一个可配置的 ReAct 循环。</p>
+
+        <ul class="cap-list">
+          <li>
+            <strong>工具系统</strong>
+            <span>11 个本地工具与 MCP 动态工具，统一成 Function Calling schema。</span>
+          </li>
+          <li>
+            <strong>上下文</strong>
+            <span>每轮重建 system prompt，稳定前缀命中缓存，场景与 Skill 按需注入。</span>
+          </li>
+          <li>
+            <strong>记忆</strong>
+            <span>user / project / session / daily 四层，Markdown 落盘，可检索、可晋升。</span>
+          </li>
+          <li>
+            <strong>流式</strong>
+            <span>状态机剥离思考块，跨 chunk 缓冲，避免把思维链交给用户。</span>
+          </li>
+        </ul>
+      </div>
+
+      <div class="code-panel reveal" aria-label="Agent Loop 核心代码节选">
+        <div class="code-head"><span>agent/loop.py</span><span>核心循环节选</span></div>
+<pre><code>for iteration in range(max_iter):
+    messages = self._context_manager.build_messages(
+        self._session, self._tool_ctx
+    )
+    response = self._llm.chat_blocking(
+        messages=messages,
+        tools=tool_schemas if tool_schemas else None,
+    )
+
+    if not response.has_tool_calls:
+        clean, stats = strip_reasoning(response.content or "")
+        return clean
+
+    for tc in response.tool_calls:
+        result = self._execute_runtime_tool(
+            tc["name"], tc["arguments"]
+        )
+        tool_results.append({
+            "role": "tool",
+            "content": result,
+        })
+</code></pre>
+        <p class="code-note">节选，省略错误处理、用量统计与流式分支。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- RAG -->
+  <section class="section" id="rag">
+    <div class="wrap">
+      <header class="section-head reveal">
+        <h2>四路检索，最后只留一个排序。</h2>
+        <p>grep 找原文，目录索引做导航，FTS5 处理中文关键词，向量检索补语义。四路候选经 RRF 融合后，交给教练 Agent 决定读哪一段。</p>
+      </header>
+
+      <div class="rag-grid">
+        <ul class="lanes reveal">
+          <li>
+            <code>grep_search</code>
+            <div><strong>关键字上下文</strong><span>支持模型迭代改写查询，适合先定位再精读。</span></div>
+          </li>
+          <li>
+            <code>dirindex_search</code>
+            <div><strong>目录索引</strong><span>先找到相关文档，再读取原文。</span></div>
+          </li>
+          <li>
+            <code>fts5_search</code>
+            <div><strong>SQLite 全文检索</strong><span>jieba 分词，面向中文关键词召回。</span></div>
+          </li>
+          <li>
+            <code>vector_search</code>
+            <div><strong>语义相似</strong><span>召回措辞不同但意思相近的片段。</span></div>
+          </li>
+        </ul>
+
+        <aside class="merge reveal">
+          <span class="merge-mark" aria-hidden="true">RRF</span>
+          <h3>按名次加权融合</h3>
+          <p>不直接比较四路检索器的原始分数，避免量纲不同带来的偏置。</p>
+          <ul>
+            <li>Top-K 片段进入教练上下文</li>
+            <li>模型可以自己决定搜几次、读哪份</li>
+          </ul>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- Image band -->
+  <figure class="photo-band reveal">
+    <div class="photo-frame">
+      <img
+        src="showcase-assets/boutique.jpg"
+        alt="暖色灯光下的奢侈品门店陈列空间，奶油色皮革手袋置于石质展台上"
+        loading="lazy"
+        decoding="async"
+        onerror="this.parentElement.classList.add('is-missing')">
+    </div>
+    <figcaption class="wrap">场景覆盖迎宾、需求挖掘、产品推荐、异议处理与成交推进。</figcaption>
+  </figure>
+
+  <!-- Evidence -->
+  <section class="section" id="evidence">
+    <div class="wrap">
+      <header class="section-head reveal">
+        <p class="eyebrow">评测与质检</p>
+        <h2>输出好不好，不能靠感觉。</h2>
+        <p>同一套黄金 case、同一 prompt、同一工具集，唯一变量是控制流实现。质量、Token、延迟逐项对比，结论如实呈现。</p>
+      </header>
+
+      <div class="evidence-grid">
+        <div class="ab-panel reveal" role="group" aria-label="手写 ReAct 与 LangGraph 的 A/B 对比：质量均为 3/3，Token 均为 40 比 20，平均延迟分别为 3.44 毫秒和 11.59 毫秒">
+          <div class="panel-head"><span>A/B 对比</span><span>mock 模式 · 可复现</span></div>
+          <div class="ab-columns">
+            <div class="ab-col">
+              <h3>手写 ReAct</h3>
+              <dl>
+                <div><dt>质量通过</dt><dd>3/3</dd></div>
+                <div><dt>Prompt / Completion</dt><dd>40 / 20</dd></div>
+                <div><dt>平均延迟</dt><dd>3.44 ms</dd></div>
+              </dl>
+              <div class="latency" aria-hidden="true"><span style="--w:29.7%"></span></div>
+            </div>
+            <div class="ab-col">
+              <h3>LangGraph</h3>
+              <dl>
+                <div><dt>质量通过</dt><dd>3/3</dd></div>
+                <div><dt>Prompt / Completion</dt><dd>40 / 20</dd></div>
+                <div><dt>平均延迟</dt><dd>11.59 ms</dd></div>
+              </dl>
+              <div class="latency" aria-hidden="true"><span style="--w:100%"></span></div>
+            </div>
+          </div>
+          <p class="ab-foot">质量与 Token 完全一致，说明复刻没有改变行为语义。8.15 ms 的差距来自图调度开销：手写版少一层调度，框架版多一层可回溯状态。</p>
+        </div>
+
+        <div class="quality reveal">
+          <h3>质检流程</h3>
+          <ol>
+            <li><strong>评测集</strong><span>真实业务场景构造的 pytest 用例。</span></li>
+            <li><strong>Bad case</strong><span>定位到具体对话轮次原文，归类并复现。</span></li>
+            <li><strong>回归</strong><span>每次改动跑全量测试，对比前后基线。</span></li>
+            <li><strong>知识治理</strong><span>清洗、切分、四路检索效果对比。</span></li>
+          </ol>
+          <p class="quality-note">配套独立质检框架 agent_guard（另仓）用于判定校准。</p>
+        </div>
+      </div>
+
+      <div class="defects reveal">
+        <h3>从缺陷里长出来的修正</h3>
+        <ul>
+          <li>
+            <strong>总分不自洽</strong>
+            <p>报告出现 24 / 50，五维之和是 20。改为服务端按维度重算；解析不完整就原样返回，不猜。</p>
+          </li>
+          <li>
+            <strong>思考块泄漏</strong>
+            <p>流式碎片让正则失效。改成状态机逐块过滤，并单独统计剥离量。</p>
+          </li>
+          <li>
+            <strong>流式吞字</strong>
+            <p>字符在 chunk 边界被截断。改为缓冲后再拼接，保证输出完整。</p>
+          </li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- Engineering -->
+  <section class="section" id="engineering">
+    <div class="wrap">
+      <header class="section-head reveal">
+        <h2>把系统跑起来，才算完成。</h2>
+        <p>工具接入、流式链路与权限配置都在仓库里，不依赖托管平台。</p>
+      </header>
+
+      <ul class="engineering-grid reveal">
+        <li>
+          <strong>MCP 三种传输</strong>
+          <p>stdio、子进程与 HTTP 都能接入，工具在启动时动态注册。</p>
+        </li>
+        <li>
+          <strong>顾客零工具</strong>
+          <p>顾客 Agent 使用空白名单，任何工具调用都不会出现在角色对话里。</p>
+        </li>
+        <li>
+          <strong>流式链路</strong>
+          <p>FastAPI SSE 增量输出，工具调用过程通过事件回传前端。</p>
+        </li>
+        <li>
+          <strong>配置与密钥</strong>
+          <p>YAML 配置、.env 注入，config.yaml 与 .env 不入库。</p>
+        </li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- Stack -->
+  <section class="section stack-section" id="stack">
+    <div class="wrap">
+      <header class="section-head reveal">
+        <h2>技术栈</h2>
+        <p>Python 3.10+ 与 Vue 3，前端和后端都在这个仓库里。</p>
+      </header>
+
+      <div class="stack-grid reveal">
+        <div class="stack-item"><strong>Python 3.10+</strong><span>Agent 与后端运行时</span></div>
+        <div class="stack-item"><strong>FastAPI</strong><span>15 个业务 API 与 SSE</span></div>
+        <div class="stack-item"><strong>SQLite FTS5</strong><span>全文检索索引</span></div>
+        <div class="stack-item"><strong>Vue 3</strong><span>对话与报告界面</span></div>
+        <div class="stack-item"><strong>MCP</strong><span>工具协议与三种传输</span></div>
+        <div class="stack-item"><strong>LangGraph</strong><span>A/B 对照实现</span></div>
+        <div class="stack-item"><strong>jieba</strong><span>中文分词</span></div>
+        <div class="stack-item"><strong>pytest</strong><span>212 项测试用例</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Closing -->
+  <section class="closing">
+    <div class="wrap closing-inner reveal">
+      <h2>代码、文档、对比报告<br>都在仓库里。</h2>
+      <p>从手写引擎到评测报告，完整实现与设计文档均已开源。</p>
+      <a class="btn btn-primary" href="https://github.com/ZHN123456cn/lv-sales-training" target="_blank" rel="noopener">在 GitHub 查看源码<span class="btn-arrow" aria-hidden="true">→</span></a>
+      <span class="repo-path">github.com/ZHN123456cn/lv-sales-training</span>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <span class="footer-brand"><span class="brand-mark" aria-hidden="true">LV</span> 智能体销售训练系统</span>
+    <p>课程实践项目，与路易威登官方无关。A/B 数据为 mock 模式本机复现。</p>
+    <span>2026</span>
+  </div>
+</footer>
+
+<style>
+  /* Navigation */
+  .nav{
+    position:sticky;top:0;z-index:50;
+    background:rgba(244,240,232,.94);
+    border-bottom:1px solid var(--line);
+    backdrop-filter:blur(8px);
+    -webkit-backdrop-filter:blur(8px);
+  }
+  .nav-inner{height:64px;display:flex;align-items:center;justify-content:space-between;gap:24px}
+  .brand{display:inline-flex;align-items:center;gap:12px;min-width:0}
+  .brand-mark{
+    display:inline-grid;place-items:center;width:34px;height:34px;flex:none;
+    border:1px solid var(--ink);font-family:var(--serif);font-size:.78rem;line-height:1;
+  }
+  .brand-name{font-size:.82rem;font-weight:600;letter-spacing:.04em;white-space:nowrap}
+  .nav-links{display:flex;align-items:center;gap:clamp(18px,2.4vw,34px);font-size:.78rem;color:var(--muted)}
+  .nav-links a{padding:6px 0;border-bottom:1px solid transparent;transition:color .2s,border-color .2s}
+  .nav-links a:hover{color:var(--wine);border-color:var(--wine)}
+  .nav-github{font-size:.78rem;font-weight:600;border-bottom:1px solid var(--ink);padding-bottom:2px;white-space:nowrap;transition:color .2s,border-color .2s}
+  .nav-github:hover{color:var(--wine);border-color:var(--wine)}
+
+  /* Hero */
+  .hero{padding:clamp(32px,5vw,64px) 0 clamp(40px,6vw,72px)}
+  .hero-grid{
+    display:grid;grid-template-columns:minmax(0,.94fr) minmax(420px,.86fr);
+    gap:clamp(40px,6vw,88px);align-items:center;
+  }
+  .hero-copy{max-width:620px;animation:rise .8s cubic-bezier(.16,1,.3,1) both}
+  .eyebrow{
+    display:flex;align-items:center;gap:12px;margin:0 0 22px;
+    color:var(--wine);font-size:.7rem;font-weight:650;letter-spacing:.16em;
+  }
+  .eyebrow::before{content:"";width:32px;height:1px;background:var(--wine)}
+  h1{
+    margin:0;font-family:var(--serif);font-weight:400;
+    font-size:clamp(2.6rem,4.8vw,4.6rem);line-height:1.12;letter-spacing:-.045em;
+  }
+  h1 .accent{color:var(--wine)}
+  .lead{max-width:36rem;margin:24px 0 0;color:var(--muted);font-size:1rem;line-height:1.9}
+  .hero-actions{display:flex;align-items:center;gap:24px;margin-top:32px}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;gap:20px;
+    min-height:50px;padding:0 22px;font-size:.86rem;font-weight:600;letter-spacing:.06em;
+    border:1px solid transparent;
+    transition:background .2s,color .2s,border-color .2s,transform .2s;
+  }
+  .btn:active{transform:translateY(1px)}
+  .btn-primary{background:var(--ink);color:#fffdf8;border-color:var(--ink)}
+  .btn-primary:hover{background:var(--wine);border-color:var(--wine)}
+  .btn-arrow{font-size:1rem;line-height:1}
+  .btn-text{
+    color:var(--ink);min-height:48px;padding:0;border:0;border-bottom:1px solid var(--line);
+  }
+  .btn-text:hover{color:var(--wine);border-color:var(--wine)}
+
+  /* Demo */
+  .demo-column{min-width:0;animation:rise .8s .1s cubic-bezier(.16,1,.3,1) both}
+  .demo-overline{
+    display:flex;justify-content:space-between;gap:16px;margin-bottom:10px;
+    color:var(--muted);font-size:.66rem;letter-spacing:.1em;
+  }
+  .demo-stage{
+    position:relative;display:flex;flex-direction:column;min-height:560px;padding:22px;
+    background:var(--night);color:var(--night-text);
+    box-shadow:16px 18px 0 var(--paper-deep);
+  }
+  .demo-stage::before{
+    content:"";position:absolute;inset:8px;border:1px solid rgba(222,202,167,.13);
+    pointer-events:none;
+  }
+  .stage-head{
+    position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;
+    padding-bottom:16px;border-bottom:1px solid rgba(255,255,255,.12);
+  }
+  .stage-scenario{display:flex;align-items:center;gap:12px;min-width:0}
+  .stage-mark{
+    display:grid;place-items:center;width:38px;height:38px;flex:none;
+    border:1px solid #ab8b5a;color:#d7bc8f;font-family:var(--serif);font-size:.8rem;
+  }
+  .stage-scenario strong{display:block;margin-bottom:3px;font-size:.82rem;font-weight:550}
+  .stage-scenario span{display:block;color:#a9a196;font-size:.66rem;line-height:1.5}
+  .stage-state{color:#c8bcae;font-size:.64rem;white-space:nowrap}
+  .dialogue{
+    position:relative;display:flex;flex-direction:column;justify-content:flex-end;gap:10px;
+    min-height:300px;padding:16px 0 8px;
+  }
+  .msg{max-width:90%;animation:msg-in .3s cubic-bezier(.16,1,.3,1) both}
+  .msg.advisor{margin-left:auto}
+  .msg-name{display:block;margin-bottom:4px;color:#a9a196;font-size:.6rem}
+  .msg.advisor .msg-name{text-align:right}
+  .msg p{margin:0;padding:9px 12px;background:var(--night-soft);color:#e6dfd4;font-size:.78rem;line-height:1.65}
+  .msg.advisor p{background:#eee6d8;color:#332b22}
+  .coach-slot{min-height:104px}
+  .coach-note{
+    opacity:0;transform:translateY(6px);
+    padding:12px 14px;border:1px solid rgba(190,158,105,.35);
+    background:rgba(190,158,105,.07);
+    transition:opacity .35s ease,transform .35s ease;
+  }
+  .coach-note.is-visible{opacity:1;transform:none}
+  .coach-label{
+    display:flex;align-items:center;gap:8px;
+    color:#d2b782;font-size:.66rem;font-weight:600;letter-spacing:.06em;
+  }
+  .coach-label::before{content:"";width:14px;height:1px;background:#d2b782}
+  .coach-note p{margin:7px 0 8px;color:#d2c9bc;font-size:.68rem;line-height:1.6}
+  .coach-tags{display:flex;flex-wrap:wrap;gap:6px}
+  .coach-tags span{padding:2px 7px;border:1px solid rgba(210,183,130,.25);color:#bbae9b;font-size:.58rem}
+  .stage-foot{
+    display:flex;align-items:center;justify-content:space-between;gap:12px;
+    margin-top:14px;padding-top:12px;border-top:1px solid rgba(255,255,255,.1);
+    color:#9c9285;font-size:.6rem;
+  }
+  .play-btn{
+    min-height:34px;padding:0 12px;border:1px solid rgba(210,183,130,.4);
+    color:#d2b782;font-size:.66rem;letter-spacing:.04em;transition:background .2s;
+  }
+  .play-btn:hover{background:rgba(210,183,130,.1)}
+  .play-btn:disabled{cursor:wait;opacity:.55}
+
+  /* Metrics */
+  .metrics{border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+  .metrics-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:0}
+  .metric{padding:28px 24px 28px 0;border-left:1px solid var(--line);padding-left:24px}
+  .metric:first-child{border-left:0;padding-left:0}
+  .metric strong{
+    display:block;font-family:var(--serif);font-weight:400;
+    font-size:clamp(2rem,3vw,3rem);line-height:1;letter-spacing:-.03em;
+  }
+  .metric span{display:block;margin-top:8px;color:var(--muted);font-size:.72rem}
+
+  /* Sections */
+  .section{padding:clamp(72px,9vw,120px) 0}
+  .section-head{max-width:720px;margin-bottom:clamp(40px,5vw,64px)}
+  .section-head h2,.engine-copy h2{
+    margin:0;font-family:var(--serif);font-weight:400;
+    font-size:clamp(2rem,3.4vw,3.1rem);line-height:1.2;letter-spacing:-.035em;
+  }
+  .section-head p{margin:18px 0 0;color:var(--muted);font-size:.96rem;line-height:1.9;max-width:60ch}
+  .section-head .eyebrow{margin-bottom:18px}
+
+  /* Flow */
+  .flow{
+    display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin:0;padding:0;
+    list-style:none;border-top:1px solid var(--line);
+  }
+  .flow li{position:relative;padding:26px 28px 0 0}
+  .flow li + li{border-left:1px solid var(--line);padding-left:28px}
+  .flow li + li::before{
+    content:"→";position:absolute;left:-9px;top:22px;
+    padding:0 2px;background:var(--paper);color:var(--gold);font-size:.8rem;line-height:1;
+  }
+  .flow-kicker{display:block;margin-bottom:12px;color:var(--wine);font-size:.68rem;font-weight:650;letter-spacing:.12em}
+  .flow h3{margin:0 0 10px;font-family:var(--serif);font-weight:400;font-size:1.5rem}
+  .flow p{margin:0;color:var(--muted);font-size:.84rem;line-height:1.8;max-width:34ch}
+  .flow-handoff{display:block;margin-top:18px;color:var(--gold-deep);font-size:.66rem;letter-spacing:.04em}
+
+  .scenario-block{margin-top:clamp(40px,5vw,64px)}
+  .subhead{margin:0 0 18px;font-family:var(--serif);font-weight:400;font-size:1.1rem}
+  .scenario-list{
+    display:grid;grid-template-columns:repeat(5,1fr);gap:0;margin:0;padding:0;
+    list-style:none;border-top:1px solid var(--line);
+  }
+  .scenario-list li{padding:18px 18px 0 0}
+  .scenario-list li + li{border-left:1px solid var(--line);padding-left:18px}
+  .scenario-list strong{display:block;margin-bottom:6px;font-size:.82rem;font-weight:650}
+  .scenario-list span{display:block;color:var(--muted);font-size:.72rem;line-height:1.7}
+
+  /* Engine */
+  .engine-grid{
+    display:grid;grid-template-columns:minmax(0,.92fr) minmax(0,1.08fr);
+    gap:clamp(40px,6vw,80px);align-items:start;
+  }
+  .engine-copy > p{margin:18px 0 0;color:var(--muted);font-size:.96rem;line-height:1.9;max-width:52ch}
+  .cap-list{margin:32px 0 0;padding:0;list-style:none;border-top:1px solid var(--line)}
+  .cap-list li{
+    display:grid;grid-template-columns:110px 1fr;gap:16px;
+    padding:16px 0;border-bottom:1px solid var(--line);
+  }
+  .cap-list strong{font-size:.78rem;font-weight:650}
+  .cap-list span{color:var(--muted);font-size:.8rem;line-height:1.8}
+  .code-panel{
+    min-width:0;background:var(--night);color:var(--night-text);
+    box-shadow:16px 18px 0 var(--paper-deep);
+  }
+  .code-head{
+    display:flex;justify-content:space-between;gap:16px;padding:14px 18px;
+    border-bottom:1px solid rgba(255,255,255,.12);color:#c8bcae;
+    font-size:.66rem;letter-spacing:.04em;
+  }
+  .code-head span:first-child{color:#d2b782;font-family:var(--mono)}
+  .code-panel pre{
+    margin:0;padding:20px 18px;overflow-x:auto;
+    font-family:var(--mono);font-size:.72rem;line-height:1.9;tab-size:4;
+  }
+  .code-panel code{font-family:inherit;color:#e6dfd4;white-space:pre}
+  .code-note{margin:0;padding:0 18px 16px;color:#9c9285;font-size:.62rem;line-height:1.7}
+
+  /* RAG */
+  .rag-grid{
+    display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,.88fr);
+    gap:clamp(32px,5vw,64px);align-items:start;
+  }
+  .lanes{margin:0;padding:0;list-style:none;border-top:1px solid var(--line)}
+  .lanes li{
+    display:grid;grid-template-columns:170px 1fr;gap:18px;
+    padding:20px 0;border-bottom:1px solid var(--line);
+  }
+  .lanes code{font-family:var(--mono);font-size:.74rem;color:var(--wine)}
+  .lanes strong{display:block;margin-bottom:4px;font-size:.82rem;font-weight:650}
+  .lanes span{display:block;color:var(--muted);font-size:.76rem;line-height:1.7}
+  .merge{background:var(--paper-deep);padding:clamp(24px,3vw,36px)}
+  .merge-mark{
+    display:block;font-family:var(--serif);font-size:clamp(2.4rem,4vw,3.4rem);
+    line-height:1;letter-spacing:-.04em;color:var(--wine);
+  }
+  .merge h3{margin:14px 0 10px;font-family:var(--serif);font-weight:400;font-size:1.3rem}
+  .merge p{margin:0;color:var(--muted);font-size:.8rem;line-height:1.8}
+  .merge ul{margin:18px 0 0;padding:0;list-style:none;border-top:1px solid var(--line)}
+  .merge li{padding:9px 0;border-bottom:1px solid var(--line);font-size:.76rem}
+
+  /* Photo */
+  .photo-band{margin:0;padding:0}
+  .photo-frame{background:var(--paper-deep);overflow:hidden}
+  .photo-frame img{
+    display:block;width:100%;height:clamp(240px,34vw,460px);object-fit:cover;
+    object-position:center bottom;
+    filter:saturate(.88) contrast(.98);
+  }
+  .photo-frame.is-missing img{display:none}
+  .photo-band figcaption{padding-top:12px;padding-bottom:12px;color:var(--muted);font-size:.68rem;letter-spacing:.02em}
+
+  /* Evidence */
+  #evidence{padding-top:clamp(64px,8vw,104px)}
+  .evidence-grid{
+    display:grid;grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);
+    gap:clamp(32px,5vw,64px);align-items:start;
+  }
+  .ab-panel{border:1px solid var(--line);padding:clamp(22px,3vw,32px)}
+  .panel-head{
+    display:flex;justify-content:space-between;gap:16px;padding-bottom:14px;
+    border-bottom:1px solid var(--line);color:var(--muted);
+    font-size:.66rem;letter-spacing:.08em;
+  }
+  .ab-columns{display:grid;grid-template-columns:1fr 1fr;gap:0;margin-top:8px}
+  .ab-col{padding:18px 20px 0 0}
+  .ab-col + .ab-col{border-left:1px solid var(--line);padding-left:20px;padding-right:0}
+  .ab-col h3{margin:0 0 14px;font-family:var(--serif);font-weight:400;font-size:1.15rem}
+  .ab-col dl{margin:0;display:grid;gap:12px}
+  .ab-col dl div{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+  .ab-col dt{color:var(--muted);font-size:.68rem}
+  .ab-col dd{margin:0;font-family:var(--mono);font-size:.8rem;font-weight:600}
+  .latency{height:2px;margin-top:16px;background:transparent}
+  .latency span{display:block;height:2px;width:var(--w);background:var(--wine)}
+  .ab-foot{
+    margin:18px 0 0;padding-top:14px;border-top:1px solid var(--line);
+    color:var(--muted);font-size:.72rem;line-height:1.8;
+  }
+  .quality h3{margin:0 0 16px;font-family:var(--serif);font-weight:400;font-size:1.3rem}
+  .quality ol{margin:0;padding:0;list-style:none;border-top:1px solid var(--line)}
+  .quality li{
+    display:grid;grid-template-columns:96px 1fr;gap:14px;
+    padding:14px 0;border-bottom:1px solid var(--line);
+  }
+  .quality strong{font-size:.78rem}
+  .quality span{color:var(--muted);font-size:.76rem;line-height:1.7}
+  .quality-note{margin:16px 0 0;color:var(--muted);font-size:.66rem;line-height:1.7}
+  .defects{margin-top:clamp(40px,5vw,64px);padding-top:24px;border-top:1px solid var(--line)}
+  .defects h3{margin:0 0 20px;font-family:var(--serif);font-weight:400;font-size:1.3rem}
+  .defects ul{
+    display:grid;grid-template-columns:repeat(3,1fr);
+    gap:clamp(24px,4vw,48px);margin:0;padding:0;list-style:none;
+  }
+  .defects strong{display:block;margin-bottom:8px;font-size:.82rem}
+  .defects p{margin:0;color:var(--muted);font-size:.76rem;line-height:1.8}
+
+  /* Engineering */
+  .engineering-grid{
+    display:grid;grid-template-columns:1fr 1fr;gap:0;margin:0;padding:0;
+    list-style:none;border-top:1px solid var(--line);
+  }
+  .engineering-grid li{padding:24px 28px 24px 0;border-bottom:1px solid var(--line)}
+  .engineering-grid li:nth-child(even){padding-left:28px;padding-right:0;border-left:1px solid var(--line)}
+  .engineering-grid strong{display:block;margin-bottom:8px;font-family:var(--serif);font-weight:400;font-size:1.15rem}
+  .engineering-grid p{margin:0;color:var(--muted);font-size:.8rem;line-height:1.8;max-width:40ch}
+
+  /* Stack */
+  .stack-section{border-top:1px solid var(--line)}
+  .stack-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:0}
+  .stack-item{padding:18px 20px 0 0;border-top:1px solid var(--line)}
+  .stack-item strong{display:block;margin-bottom:4px;font-size:.84rem}
+  .stack-item span{display:block;color:var(--muted);font-size:.7rem;line-height:1.6}
+
+  /* Closing */
+  .closing{padding:clamp(72px,9vw,128px) 0;border-top:1px solid var(--line)}
+  .closing-inner{max-width:820px}
+  .closing h2{
+    margin:0;font-family:var(--serif);font-weight:400;
+    font-size:clamp(2.1rem,4vw,3.6rem);line-height:1.15;letter-spacing:-.04em;
+  }
+  .closing p{margin:20px 0 28px;color:var(--muted);font-size:.96rem;line-height:1.9;max-width:56ch}
+  .repo-path{display:block;margin-top:14px;color:var(--muted);font-family:var(--mono);font-size:.68rem}
+
+  /* Footer */
+  .footer{border-top:1px solid var(--line);padding:24px 0}
+  .footer-inner{
+    display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;
+    color:var(--muted);font-size:.68rem;
+  }
+  .footer-brand{display:inline-flex;align-items:center;gap:10px;color:var(--ink);font-size:.72rem}
+  .footer-brand .brand-mark{width:28px;height:28px;font-size:.66rem}
+  .footer p{margin:0}
+
+  /* Motion */
+  @keyframes rise{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:none}}
+  @keyframes msg-in{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
+  .js .reveal{
+    opacity:0;transform:translateY(18px);
+    transition:opacity .7s cubic-bezier(.16,1,.3,1),transform .7s cubic-bezier(.16,1,.3,1);
+  }
+  .js .reveal.is-in{opacity:1;transform:none}
+
+  /* Responsive */
+  @media(max-width:1020px){
+    .hero-grid{grid-template-columns:1fr;gap:48px}
+    .hero-copy{max-width:720px}
+    .demo-column{width:min(640px,100%)}
+    .engine-grid,.rag-grid,.evidence-grid{grid-template-columns:1fr}
+    .lanes li{grid-template-columns:190px 1fr}
+  }
+  @media(max-width:980px){
+    .scenario-list{grid-template-columns:repeat(2,1fr);border-top:0}
+    .scenario-list li{padding:0 0 18px;border-top:1px solid var(--line)}
+    .scenario-list li + li{border-left:0;padding-left:0}
+    .scenario-list li:nth-child(odd){padding-right:20px}
+    .stack-grid{grid-template-columns:repeat(2,1fr)}
+  }
+  @media(max-width:840px){
+    .flow{grid-template-columns:1fr}
+    .flow li{padding:24px 0 0}
+    .flow li + li{border-left:0;border-top:1px solid var(--line);padding-left:0}
+    .flow li + li::before{content:"↓";left:0;top:-9px;padding:0 4px}
+    .engineering-grid{grid-template-columns:1fr}
+    .engineering-grid li{padding:22px 0}
+    .engineering-grid li:nth-child(even){padding-left:0;border-left:0}
+    .defects ul{grid-template-columns:1fr}
+  }
+  @media(max-width:820px){
+    .nav-links{display:none}
+  }
+  @media(max-width:760px){
+    .metrics-grid{grid-template-columns:repeat(2,1fr)}
+    .metric{padding:22px 16px}
+    .metric:nth-child(odd){border-left:0;padding-left:0}
+    .metric:nth-child(n+3){border-top:1px solid var(--line)}
+  }
+  @media(max-width:360px){
+    #hero-title{font-size:2.2rem}
+  }
+  @media(max-width:620px){
+    .hero{padding-top:28px}
+    .demo-stage{padding:18px;min-height:520px;box-shadow:8px 10px 0 var(--paper-deep)}
+    .dialogue{min-height:280px}
+    .stage-scenario span{font-size:.62rem}
+    .stage-foot{font-size:.56rem}
+    .stage-foot span{max-width:60%}
+    .hero-actions{flex-direction:column;align-items:flex-start;gap:10px}
+    .btn-primary{width:100%}
+    .btn-text{width:auto}
+    .scenario-list{grid-template-columns:1fr}
+    .scenario-list li:nth-child(odd){padding-right:0}
+    .closing h2{font-size:clamp(1.7rem,7.8vw,1.9rem)}
+    .ab-columns{grid-template-columns:1fr}
+    .ab-col{padding:16px 0 0}
+    .ab-col + .ab-col{border-left:0;border-top:1px solid var(--line);padding:16px 0 0}
+    .stack-grid{grid-template-columns:1fr}
+    .lanes li{grid-template-columns:1fr;gap:6px}
+    .footer-inner{align-items:flex-start;flex-direction:column;gap:10px}
+  }
+  @media(prefers-reduced-motion:reduce){
+    html{scroll-behavior:auto}
+    .js .reveal{opacity:1;transform:none;transition:none}
+    .hero-copy,.demo-column,.msg,.coach-note,.btn,.play-btn,.nav-links a,.nav-github{animation:none;transition:none}
+  }
+</style>
+
+<script>
+  document.documentElement.classList.add('js');
+
+  // Scroll reveal: reveal sections once as they enter the viewport.
+  (function () {
+    var items = document.querySelectorAll('.reveal');
+    var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!('IntersectionObserver' in window) || reduce) {
+      items.forEach(function (el) { el.classList.add('is-in'); });
+      return;
+    }
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('is-in');
+          io.unobserve(entry.target);
+        }
+      });
+    }, { rootMargin: '0px 0px -12% 0px', threshold: 0.08 });
+    items.forEach(function (el) { io.observe(el); });
+  })();
+
+  // Demo playback: re-run the example dialogue inside the page.
+  (function () {
+    var dialogue = document.getElementById('dialogue');
+    var coach = document.getElementById('coachNote');
+    var playBtn = document.getElementById('playBtn');
+    if (!dialogue || !coach || !playBtn) return;
+
+    var originals = Array.prototype.map.call(dialogue.children, function (node) {
+      return node.cloneNode(true);
+    });
+    var timers = [];
+
+    function clearTimers() {
+      timers.forEach(function (id) { window.clearTimeout(id); });
+      timers = [];
+    }
+
+    function showCoach(visible) {
+      coach.classList.toggle('is-visible', visible);
+      coach.setAttribute('aria-hidden', String(!visible));
+    }
+
+    function render(count) {
+      dialogue.replaceChildren.apply(dialogue, originals.slice(0, count));
+    }
+
+    function play() {
+      clearTimers();
+      var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      showCoach(false);
+      playBtn.disabled = true;
+      playBtn.textContent = '播放中';
+
+      if (reduce) {
+        render(originals.length);
+        showCoach(true);
+        playBtn.disabled = false;
+        playBtn.textContent = '重新播放';
+        return;
+      }
+
+      render(0);
+      originals.forEach(function (_, index) {
+        timers.push(window.setTimeout(function () {
+          render(index + 1);
+        }, 220 + index * 620));
+      });
+      timers.push(window.setTimeout(function () {
+        showCoach(true);
+        playBtn.disabled = false;
+        playBtn.textContent = '重新播放';
+      }, 220 + originals.length * 620));
+    }
+
+    playBtn.addEventListener('click', play);
+
+    var heroCta = document.getElementById('heroDemoCta');
+    if (heroCta) {
+      heroCta.addEventListener('click', function () {
+        window.setTimeout(play, 450);
+      });
+    }
+
+    window.addEventListener('pagehide', clearTimers);
+  })();
+</script>
+</body>
+</html>
