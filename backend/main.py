@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
 from .core.agent_manager import AgentManager
-from .routers import agents, chat, sessions, tools, training
+from .routers import agents, chat, knowledge, sessions, tools, training
 
 
 @asynccontextmanager
@@ -65,12 +65,30 @@ app.include_router(sessions.router)
 app.include_router(agents.router)
 app.include_router(tools.router)
 app.include_router(training.router)
+app.include_router(knowledge.router)
 
 
 @app.get("/api/health")
 async def health():
-    """健康检查。"""
-    return {"status": "ok", "service": "lv-sales-training-agent"}
+    """健康检查（含 MySQL / Chroma 连通性）。"""
+    from . import database as db
+
+    result = {"status": "ok", "service": "lv-sales-training-agent"}
+    try:
+        with db.get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                cur.fetchone()
+        result["mysql"] = "ok"
+    except Exception as exc:  # noqa: BLE001
+        result["mysql"] = f"error: {exc}"
+        result["status"] = "degraded"
+    try:
+        result["chroma"] = db.vector_stats()
+    except Exception as exc:  # noqa: BLE001
+        result["chroma"] = f"error: {exc}"
+        result["status"] = "degraded"
+    return result
 
 
 # ---------------------------------------------------------------------------

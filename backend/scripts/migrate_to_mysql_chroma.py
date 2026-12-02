@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   started_at DATETIME,
   ended_at DATETIME,
   status VARCHAR(50),
+  agent_session_id VARCHAR(100) NULL,
+  INDEX idx_agent_session (agent_session_id),
   INDEX idx_sessions_trainee (trainee_id),
   INDEX idx_sessions_scenario (scenario_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

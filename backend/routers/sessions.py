@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from agent.session import Session, SessionManager
 
+from .. import database as db
 from ..core.agent_manager import AgentManager
 from ..dependencies import get_agent_manager, get_session_manager
 
@@ -45,10 +46,17 @@ def _session_to_dict(session: Session) -> dict:
 @router.get("")
 async def list_sessions(
     session_mgr: SessionManager = Depends(get_session_manager),
+    source: str = "mysql",
 ):
-    """列出当前 Agent 下的所有 Session（按更新时间降序）。"""
+    """列出 Session。source=mysql 走训练库（默认），source=file 走原 JSON 会话。"""
+    if source == "mysql":
+        try:
+            rows = db.list_sessions()
+            return {"sessions": rows, "source": "mysql"}
+        except Exception:  # noqa: BLE001 - 降级到文件
+            pass
     metas = session_mgr.list_sessions()
-    return {"sessions": [m.to_dict() for m in metas]}
+    return {"sessions": [m.to_dict() for m in metas], "source": "file"}
 
 
 @router.post("")
@@ -75,6 +83,28 @@ async def get_session(
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail=f"Session 不存在：{session_id}")
     return _session_to_dict(session)
+
+
+@router.get("/{session_id}/db")
+async def get_db_session(session_id: int):
+    """从 MySQL 获取训练会话详情（含对话轮次和教练报告）。"""
+    session = db.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail=f"训练会话不存在：{session_id}")
+    return {
+        "session": session,
+        "turns": db.get_turns(session_id),
+        "reports": db.get_reports(session_id=session_id),
+    }
+
+
+@router.get("/trainee/{trainee_name}/reports")
+async def get_trainee_reports(trainee_name: str):
+    """按学员姓名查询历史教练报告。"""
+    trainee = db.get_trainee(trainee_name)
+    if not trainee:
+        return {"reports": []}
+    return {"reports": db.get_reports(trainee_id=trainee["trainee_id"])}
 
 
 @router.delete("/{session_id}")

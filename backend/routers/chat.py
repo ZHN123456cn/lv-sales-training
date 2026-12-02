@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from agent.loop import ToolCallEvent, ToolResultEvent
 from agent.session import Session, SessionManager
 
+from .. import database as db
 from ..core.agent_manager import AgentManager
 from ..dependencies import get_agent_manager, get_session_manager
 from ..training_scenarios import build_scenario_brief, get_scenario
@@ -154,6 +155,31 @@ def _run_agent_stream(
         # 自动保存 session
         if manager.config.session.auto_save:
             session_mgr.save_session(session)
+
+        # 持久化本轮对话到 MySQL（顾客 Agent 才落库；教练评价由 training 路由落库）
+        if is_customer and full_text_parts:
+            try:
+                with db.get_conn() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "SELECT session_id FROM sessions WHERE agent_session_id = %s ORDER BY session_id DESC LIMIT 1",
+                            (session.id,),
+                        )
+                        row = cur.fetchone()
+                if row:
+                    db_sid = int(row[0])
+                    # session.messages 末尾两条：user=销售顾问, assistant=客户
+                    sales_msg, customer_msg = "", "".join(full_text_parts)
+                    recent = [m for m in session.messages if m.get("role") in ("user", "assistant")]
+                    if recent:
+                        if recent[-1].get("role") == "user":
+                            sales_msg = recent[-1].get("content", "")
+                        elif len(recent) >= 2:
+                            sales_msg = recent[-2].get("content", "")
+                    turn_index = len(recent) // 2
+                    db.save_turn(db_sid, turn_index, sales_msg, customer_msg)
+            except Exception:  # noqa: BLE001 - DB 失败不阻断对话
+                pass
 
         done_data: dict[str, Any] = {"session_id": session.id}
         # 顾客 Agent：在完整文本上统一判定成交，避免前端逐片段检测被切断。

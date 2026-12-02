@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from agent.reasoning import strip_reasoning
 from agent.session import Session, SessionManager
 
+from .. import database as db
 from ..core.agent_manager import AgentManager
 from ..dependencies import get_agent_manager, get_session_manager
 from ..training_scenarios import (
@@ -55,8 +56,28 @@ class EvaluateRequest(BaseModel):
 
 @router.get("/scenarios")
 async def scenarios():
-    """列出所有可用模拟场景。"""
-    return {"scenarios": list_scenarios()}
+    """列出所有可用模拟场景（优先 MySQL，失败降级到内置场景）。"""
+    try:
+        rows = db.list_scenarios()
+        if rows:
+            return {
+                "scenarios": [
+                    {
+                        "id": r["scenario_id"],
+                        "title": r["name"],
+                        "icon": "🎯",
+                        "description": r.get("description", ""),
+                        "training_goal": r.get("training_goal", ""),
+                        "key_skills": r.get("key_skills", ""),
+                        "difficulty": r.get("difficulty", ""),
+                        "source": "mysql",
+                    }
+                    for r in rows
+                ]
+            }
+    except Exception:  # noqa: BLE001 - DB 不可用时降级
+        pass
+    return {"scenarios": list_scenarios(), "source": "builtin"}
 
 
 @router.post("/start")
@@ -115,14 +136,32 @@ async def start_training(
     session.touch()
     session_mgr.save_session(session)
 
+    # 持久化到 MySQL：学员 + 会话（不阻断主流程，DB 失败只告警）
+    db_session_id = None
+    db_error = None
+    try:
+        trainee = db.upsert_trainee(req.student_name, class_name=req.student_id)
+        trainee_id = int(trainee["trainee_id"])
+        profiles = db.list_customer_profiles(scenario.id)
+        profile_id = profiles[0]["customer_profile_id"] if profiles else ""
+        attempt = db.next_attempt_no(trainee_id, scenario.id)
+        db_session_id = db.create_session(
+            trainee_id, scenario.id, profile_id or scenario.id, attempt
+        )
+        db.link_agent_session(db_session_id, session.id)
+    except Exception as exc:  # noqa: BLE001
+        db_error = str(exc)
+
     return {
         "session_id": session.id,
+        "db_session_id": db_session_id,
         "opening_message": opening,
         "scenario": {
             "id": scenario.id,
             "title": scenario.title,
             "icon": scenario.icon,
         },
+        **({"db_warning": db_error} if db_error else {}),
     }
 
 
@@ -191,11 +230,37 @@ async def evaluate(
         # 评价完成后恢复客户 Agent 上下文（用户可能返回对话页继续练习）
         manager.switch_agent("customer")
 
+    # 持久化教练报告到 MySQL（从 session 找回 db_session_id）
+    db_report_id = None
+    db_error = None
+    try:
+        with db.get_conn() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT session_id, trainee_id FROM sessions WHERE agent_session_id = %s ORDER BY session_id DESC LIMIT 1",
+                    (req.session_id,),
+                )
+                row = cur.fetchone()
+        if row:
+            db_sid, trainee_id = int(row[0]), int(row[1])
+            import re
+
+            score_match = re.search(r"(?:总分|总评|总计)[^\d]{0,10}(\d+(?:\.\d+)?)", evaluation)
+            total_score = float(score_match.group(1)) if score_match else None
+            db_report_id = db.save_coach_report(
+                db_sid, trainee_id, scenario.id, evaluation, total_score
+            )
+            db.end_session(db_sid)
+    except Exception as exc:  # noqa: BLE001
+        db_error = str(exc)
+
     return {
         "evaluation": evaluation,
         "student_name": req.student_name,
         "student_id": req.student_id,
         "scenario": scenario.title,
+        "db_report_id": db_report_id,
         # 便于排查"报告总分看着不对"：ok/fixed/no_total/partial/out_of_range
         "total_reconciled": total_info.get("reason"),
+        **({"db_warning": db_error} if db_error else {}),
     }
