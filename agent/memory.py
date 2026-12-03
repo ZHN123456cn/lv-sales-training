@@ -17,6 +17,8 @@ from typing import Iterable
 
 from .config import AgentConfig, MemoryConfig
 
+logger = logging.getLogger(__name__)
+
 try:
     import jieba
     jieba.setLogLevel(logging.WARNING)
@@ -128,6 +130,10 @@ class MarkdownMemoryStore:
         self._vec_available = False
         self._vector_dimensions: int | None = None
         self._embedding_last_error: str | None = None
+        # 向量不可用时只告警一次：每轮对话都刷同一条警告会把真正的问题淹掉，
+        # 但完全静默更糟——之前 Ollama 没启动时检索已降级为纯关键词，
+        # 日志里却一个字都没有，排查时只能靠猜。
+        self._embedding_warned: str | None = None
         self.ensure_file()
         self._ensure_index()
         if self._index_is_empty() and self._read_all_items():
@@ -679,6 +685,7 @@ class MarkdownMemoryStore:
             return None
         if self.config.embedding_provider != "ollama":
             self._embedding_last_error = f"unsupported_embedding_provider:{self.config.embedding_provider}"
+            self._warn_embedding_once(self._embedding_last_error)
             return None
         base_url = self.config.embedding_base_url.rstrip("/")
         body = json.dumps({"model": self.config.embedding_model, "input": text}).encode("utf-8")
@@ -699,7 +706,24 @@ class MarkdownMemoryStore:
             return vector
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, ValueError, OSError) as e:
             self._embedding_last_error = str(e)
+            self._warn_embedding_once(str(e))
             return None
+
+    def _warn_embedding_once(self, error: str) -> None:
+        """向量检索降级时告警一次（同类错误只报一次）。
+
+        降级本身是可接受的兜底（关键词检索仍工作），但它必须可见：
+        `embedding_last_error` 只在 status() 里出现，没人主动查就等于没有。
+        """
+        if self._embedding_warned == error:
+            return
+        self._embedding_warned = error
+        logger.warning(
+            "记忆向量检索不可用，已降级为关键词检索：%s（provider=%s, model=%s）",
+            error,
+            self.config.embedding_provider,
+            self.config.embedding_model,
+        )
 
     def _ensure_vec_table(self, conn: sqlite3.Connection, dimensions: int) -> None:
         """确保 sqlite-vec 表结构与当前 embedding 维度一致。

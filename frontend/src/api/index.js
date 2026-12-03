@@ -7,8 +7,12 @@ const BASE = '/api'
 
 // 教练评价要跑 LLM，允许较长；其余接口 30s 足够。
 // 超时主动 abort，避免后端卡住时前端无限转圈。
+//
+// evaluate 给 300s：后端最坏耗时是 llm.timeout(60s) × (max_retries(3) + 1)
+// = 240s。此前前端 180s < 后端 240s，会出现"前端已弹超时，后端仍在跑并写库"，
+// 用户重试就多出一份报告。前端必须比后端更耐心。
 const TIMEOUT_MS = {
-  '/training/evaluate': 180_000,
+  '/training/evaluate': 300_000,
 }
 const DEFAULT_TIMEOUT_MS = 30_000
 

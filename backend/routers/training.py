@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
+from agent.loop import AgentLoop
 from agent.reasoning import strip_reasoning
 from agent.session import Session, SessionManager
 
@@ -135,7 +137,7 @@ async def start_training(
     db_session_id = None
     db_error = None
     try:
-        trainee = db.upsert_trainee(req.student_name, class_name=req.student_id)
+        trainee = db.upsert_trainee(req.student_name, student_id=req.student_id)
         trainee_id = int(trainee["trainee_id"])
         profiles = db.list_customer_profiles(scenario.id)
         profile_id = profiles[0]["customer_profile_id"] if profiles else ""
@@ -166,12 +168,33 @@ async def evaluate(
     manager: AgentManager = Depends(get_agent_manager),
     session_mgr: SessionManager = Depends(get_session_manager),
 ):
+    """结束演练并触发教练评价（同一场演练串行，防重复报告）。
+
+    重复点击的后果不是"多一份报告"这么轻：两次评价并发跑，前端先超时的那次
+    仍在后端跑完并写库，于是同一场演练出现两份时间戳不同、分数可能不同的报告，
+    学员不知道该信哪一份。所以这里直接 409，让第二次点击看到明确原因。
     """
-    结束演练并触发教练评价：
+    if not manager.try_acquire_session(req.session_id):
+        raise HTTPException(
+            status_code=409,
+            detail="该场演练正在评估中，请等待本次评估完成，不要重复提交",
+        )
+    try:
+        return await _evaluate_impl(req, manager, session_mgr)
+    finally:
+        manager.release_session(req.session_id)
+
+
+async def _evaluate_impl(
+    req: EvaluateRequest,
+    manager: AgentManager,
+    session_mgr: SessionManager,
+):
+    """
     1. 加载对话历史
-    2. 切换到教练 Agent
-    3. 发送完整对话给教练 Agent 进行评价
-    4. 返回结构化评价报告
+    2. 检索知识库，把参考资料拼进评价 prompt
+    3. 用独立的教练配置跑评价（不动共享配置）
+    4. 返回结构化评价报告并落库
     """
     scenario = get_scenario(req.scenario_id)
     if scenario is None:
@@ -204,24 +227,33 @@ async def evaluate(
     # 所以知识必须在 prompt 里就位，而不是让模型自己去查。
     retrieval = retrieval_for_evaluation(sales_lines, customer_lines)
 
-    # 切换到教练 Agent
-    manager.switch_agent("coach")
-
     # 构建评价请求
     evaluation_prompt = build_evaluation_prompt(
         scenario, req.student_name, req.student_id, dialogue_text,
         reference_section=retrieval["reference_section"],
     )
 
+    coach_loop = None
     try:
+        # 用配置副本跑教练，不 switch_agent：切换会改共享配置，一旦评价不再
+        # 独占事件循环，并发的 chat 请求就会拿到教练身份去扮演顾客。
+        eval_session = session_mgr.new_session(work_dir="agent:coach")
+        coach_loop = AgentLoop(
+            config=manager.build_isolated_coach_config(),
+            session=eval_session,
+            llm=manager.llm,
+            skill_registry=manager.skill_registry,
+            enabled_tools_override=[],
+        )
         # 必须走 AgentLoop，不能裸调 LLM：
         # 教练的 95 行评价体系（5 个维度、输出格式、评分标准）在
         # workspace_coach/IDENTITY.md 里，只有 ContextManager 会把它拼进
         # system prompt。裸调用等于对一个看不见评价体系的模型说"按你的评价体系评"，
         # 结果就是它自己编一套 4 维度/100 分制——而且不报错。
-        eval_session = session_mgr.new_session(work_dir="agent:coach")
-        loop = manager.get_or_create_loop(eval_session)
-        evaluation = loop.run(evaluation_prompt)
+        #
+        # 放线程池：整段评价是同步阻塞调用（实测 29–55s），留在事件循环里
+        # 期间所有接口都不响应。
+        evaluation = await run_in_threadpool(coach_loop.run, evaluation_prompt)
         # 总分是派生值，不该由模型算：实测出现过「总分 24 / 五维之和 20」。
         # 解析不完整时此处原样放行（质检器 T-TOTAL-01 会继续抓）。
         evaluation, total_info = reconcile_report_total(
@@ -230,8 +262,8 @@ async def evaluate(
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=500, detail=f"生成评价失败：{exc}")
     finally:
-        # 评价完成后恢复客户 Agent 上下文（用户可能返回对话页继续练习）
-        manager.switch_agent("customer")
+        if coach_loop is not None:
+            coach_loop.close()
 
     # 持久化教练报告到 MySQL（从 session 找回 db_session_id）
     db_report_id = None

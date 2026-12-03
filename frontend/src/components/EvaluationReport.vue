@@ -12,6 +12,8 @@ const props = defineProps({
   studentId: { type: String, default: '' },
   scenarioTitle: { type: String, default: '' },
   loading: { type: Boolean, default: false },
+  // 报告生成后从 MySQL 回读的快照；null 表示没回读（例如落库失败）
+  dbVerify: { type: Object, default: null },
 })
 
 const emit = defineEmits(['restart', 'back'])
@@ -45,6 +47,20 @@ const displayEvaluation = computed(() => {
       <div v-else class="evaluation-content">
         <!-- 简单的 markdown 渲染：保留换行 -->
         <div class="markdown-body">{{ displayEvaluation }}</div>
+
+        <!-- 回读证据：这段数据来自数据库，不是前端本地 state -->
+        <div v-if="dbVerify" class="db-verify">
+          <template v-if="dbVerify.error">
+            ⚠️ 数据库回读失败：{{ dbVerify.error }}（报告已展示，但未核对入库）
+          </template>
+          <template v-else>
+            ✅ 已从数据库回读 · 会话 #{{ dbVerify.sessionId }} ·
+            {{ dbVerify.traineeName }}<span v-if="dbVerify.studentId">（{{ dbVerify.studentId }}）</span>
+            · 对话 {{ dbVerify.turns }} 轮 · 报告 {{ dbVerify.reports }} 份<span
+              v-if="dbVerify.latestScore !== null"
+            > · 最新总分 {{ dbVerify.latestScore }}</span>
+          </template>
+        </div>
       </div>
 
       <div class="form-actions">
@@ -78,5 +94,16 @@ const displayEvaluation = computed(() => {
   border-radius: var(--radius-sm);
   max-height: 60vh;
   overflow-y: auto;
+}
+.db-verify {
+  margin-top: 12px;
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: left;
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  border-left: 3px solid var(--accent, #b8956a);
+  border-radius: var(--radius-sm);
 }
 </style>

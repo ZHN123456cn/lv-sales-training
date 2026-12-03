@@ -1,15 +1,5 @@
-# Backend additional dependencies
-# 核心 Agent 依赖见项目根目录 requirements.txt
-fastapi>=0.110.0
-uvicorn[standard]>=0.27.0
-pydantic>=2.0.0
-python-multipart>=0.0.9
-
-# MySQL + Chroma 数据层
-pymysql>=1.1.0
-sqlalchemy>=2.0.0
-chromadb>=1.5.9
-python-dotenv>=1.0.0
-
-# LLM 客户端（OpenAI 兼容接口）
-openai>=1.0.0
+# 依赖已统一到项目根目录的 requirements.txt。
+# 保留此文件只为兼容既有命令（pip install -r backend/requirements.txt），
+# 不要再在这里单独声明依赖——两份清单漂移过：实际装的 chromadb 1.4.1
+# 与声明 >=1.5.9 不符，排查时两边都像"没问题"。
+-r ../requirements.txt

@@ -24,6 +24,16 @@ SQLITE_RAG = PROJECT_ROOT / "project_class_all_ragplus" / ".rag" / "rag.sqlite3"
 
 
 def main() -> None:
+    raise SystemExit(
+        "此脚本已停用：chromadb 1.5.9 在本机 Python 3.12 上会段错误（新建空库即崩），\n"
+        "知识库已迁到 MySQL rag_chunks，检索改为内存精确余弦。\n"
+        "重建向量请用：python backend/scripts/migrate_rag_chunks.py --rebuild\n"
+        "首次从 Chroma 迁移请用：python backend/scripts/migrate_rag_chunks.py"
+    )
+
+
+def _legacy_main() -> None:
+    """旧实现留档：Chroma 可用时可按原逻辑重建集合。"""
     src = sqlite3.connect(SQLITE_RAG)
     src.row_factory = sqlite3.Row
     try:

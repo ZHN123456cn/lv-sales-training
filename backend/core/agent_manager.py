@@ -18,6 +18,7 @@ Agent Manager：后端 Agent 生命周期管理（单例）。
 
 from __future__ import annotations
 
+import copy
 import threading
 from pathlib import Path
 
@@ -135,6 +136,26 @@ class AgentManager:
     def session_manager(self) -> SessionManager:
         """固定的 SessionManager，使用项目根目录下的 .sessions，不随 agent 切换。"""
         return self._session_manager
+
+    def build_isolated_coach_config(self) -> AgentConfig:
+        """返回一份指向 coach workspace 的配置副本，**不改共享实例**。
+
+        为什么需要副本：
+            原来的做法是 switch_agent("coach") → 跑评价 → switch_agent("customer")。
+            整个过程阻塞事件循环，所以"全局配置被临时改掉"不会被别的请求看到。
+            一旦把评价挪到线程池、让事件循环继续服务其他请求，
+            期间任何一 chat 请求都会拿到 coach 的身份去扮演顾客——
+            表现为顾客突然用教练口吻点评，而且不报错。
+
+            复制一份配置、只给这次评价用，就没有共享状态可被踩。
+        """
+        cfg = copy.deepcopy(self._config)
+        scope = scope_for(cfg.project_root, "coach")
+        if not workspace_exists(cfg.project_root, "coach"):
+            ensure_agent_workspace(scope)
+        cfg.agent_scope = scope
+        cfg.identity_text = read_identity(scope)
+        return cfg
 
     def register_scenario_prompt(self, scenario_id: str, text: str) -> None:
         """登记场景正文，供 ContextManager 每轮拼 `<scenario>` 段。

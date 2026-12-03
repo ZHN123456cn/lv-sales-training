@@ -43,8 +43,15 @@ class TestDefaultValues:
         assert cfg.llm.provider == "deepseek"
 
     def test_default_llm_base_url(self, tmp_path, monkeypatch):
-        """无 config.yaml 时 llm.base_url 指向 DeepSeek。"""
+        """无 config.yaml 且无环境变量时，llm.base_url 指向 DeepSeek。
+
+        必须显式清掉 AGENT_BASE_URL：本项目 .env 里配的是 MiniMax 地址，
+        而 load_config 会读 .env。不清环境变量时，这个用例断言的是"默认值"，
+        实际拿到的却是 .env 的值——全量跑必失败、单跑通过（取决于 .env 是否被
+        先导入），看起来像测试顺序污染，其实是断言依赖了外部配置。
+        """
         monkeypatch.setattr(config_module, "PROJECT_ROOT", tmp_path)
+        monkeypatch.delenv("AGENT_BASE_URL", raising=False)
         cfg = load_config(tmp_path / "nonexistent.yaml")
         assert "deepseek" in cfg.llm.base_url
 

@@ -16,7 +16,7 @@ import DemoHome from './components/DemoHome.vue'
 import EvaluationReport from './components/EvaluationReport.vue'
 import ChatMessage from './components/ChatMessage.vue'
 import ChatInput from './components/ChatInput.vue'
-import { trainingApi, healthApi } from './api'
+import { trainingApi, healthApi, sessionApi } from './api'
 import { streamChat } from './api/sse'
 
 // ----- 流程阶段 -----
@@ -29,7 +29,7 @@ const scenarios = ref([])
 const currentScenario = ref(null)
 const sessionId = ref(null)
 const dbSessionId = ref(null)  // MySQL 训练会话 ID（与 JSON session 双写关联）
-const dbStatus = ref({ mysql: 'unknown', chroma: null })
+const dbStatus = ref({ mysql: 'unknown', knowledge: null })
 
 // ----- 对话 -----
 const messages = reactive([])
@@ -40,6 +40,9 @@ const messagesContainer = ref(null)
 // ----- 评价 -----
 const evaluation = ref('')
 const evaluationLoading = ref(false)
+// 报告生成后从 MySQL 回读的快照。界面上的姓名/学号是本地 state 回显，
+// 只有回读才能证明"这份报告真的进了库"，而不是前端自己拼给你看的。
+const dbVerify = ref(null)
 
 // ----- 错误 -----
 const error = ref(null)
@@ -51,7 +54,9 @@ onMounted(async () => {
   // 定期检查连接状态
   await checkHealth()
   // 每 5 秒重连一次（如果断连）
-  healthCheckInterval = setInterval(checkHealth, 5000)
+  // 30s 足够发现服务掉线；5s 会让前端高频踩后端健康检查，
+    // 而健康检查一度每次都加载 Chroma 的 HNSW 索引（崩溃风险源）。
+    healthCheckInterval = setInterval(checkHealth, 30000)
 })
 
 onUnmounted(() => {
@@ -66,7 +71,7 @@ async function checkHealth() {
     connected.value = true
     dbStatus.value = {
       mysql: data.mysql || 'unknown',
-      chroma: data.chroma?.count ?? null,
+      knowledge: data.knowledge?.count ?? null,
     }
     if (error.value && error.value.includes('连接')) error.value = null
   } catch {
@@ -230,6 +235,27 @@ async function endPractice() {
     evaluation.value = data.evaluation
     if (data.db_warning) console.warn('教练报告落库失败:', data.db_warning)
     if (data.db_report_id) console.info('报告已落库 ID:', data.db_report_id)
+
+    // 回读数据库核对：报告是否真写入、轮次是否完整。
+    // 回读失败不影响报告展示——报告已经拿到了，这里只是取证。
+    dbVerify.value = null
+    if (dbSessionId.value) {
+      try {
+        const snap = await sessionApi.getDb(dbSessionId.value)
+        const s = snap.session || {}
+        dbVerify.value = {
+          sessionId: s.session_id,
+          traineeName: s.trainee_name,
+          studentId: s.student_id,
+          turns: (snap.turns || []).length,
+          reports: (snap.reports || []).length,
+          latestScore: snap.reports?.[0]?.total_score ?? null,
+        }
+      } catch (e) {
+        console.warn('数据库回读失败:', e.message)
+        dbVerify.value = { error: e.message }
+      }
+    }
   } catch (e) {
     error.value = e.message
     evaluation.value = '⚠️ ' + e.message
@@ -245,6 +271,7 @@ function restartTraining() {
   dbSessionId.value = null
   currentScenario.value = null
   evaluation.value = ''
+  dbVerify.value = null
   error.value = null
   stage.value = 'welcome'
 }
@@ -293,12 +320,12 @@ const headerTitle = computed(() => {
           </button>
           <div
             class="status-badge"
-            :title="`MySQL: ${dbStatus.mysql} · Chroma: ${dbStatus.chroma ?? 'N/A'} 条向量`"
+            :title="`MySQL: ${dbStatus.mysql} · 知识库: ${dbStatus.knowledge ?? 'N/A'} 条切片`"
           >
             <span class="status-dot" :class="{ active: connected }"></span>
             {{ connected ? '已连接' : '未连接' }}
-            <span v-if="dbStatus.chroma !== null" style="opacity:.7; margin-left:4px;">
-              · {{ dbStatus.chroma }} 条知识
+            <span v-if="dbStatus.knowledge !== null" style="opacity:.7; margin-left:4px;">
+              · {{ dbStatus.knowledge }} 条知识
             </span>
           </div>
         </div>
@@ -357,6 +384,7 @@ const headerTitle = computed(() => {
         :student-id="studentInfo.id"
         :scenario-title="currentScenario?.title || ''"
         :loading="evaluationLoading"
+        :db-verify="dbVerify"
         @restart="restartTraining"
         @back="stage = 'practicing'"
       />

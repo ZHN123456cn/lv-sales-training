@@ -24,3 +24,6 @@ data/chroma_db/
 /*.docx
 .workbuddy/
 data/db_view.html
+
+# 本地 UI 截图（排查用，不入库）
+.screenshots/

@@ -45,17 +45,31 @@ def get_conn() -> pymysql.connections.Connection:
 # 学员
 # ---------------------------------------------------------------------------
 
-def upsert_trainee(name: str, class_name: str = "") -> dict:
-    """创建或更新学员，返回含 trainee_id 的记录。"""
+def upsert_trainee(
+    name: str,
+    student_id: str = "",
+    class_name: str = "",
+) -> dict:
+    """创建或更新学员，返回含 trainee_id 的记录。
+
+    created_at 必须显式写入：该列没有默认值，此前只在 INSERT 里省略，
+    导致 18/20 个学员的创建时间为 NULL，无法按时间做统计。
+
+    student_id 与 class_name 是两个字段。此前表里没有 student_id 列，
+    学号被塞进 class_name，导致班级字段里躺的是学号，也无法按学号检索。
+    """
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO sales_trainees (name, class_name)
-                VALUES (%s, %s)
-                ON DUPLICATE KEY UPDATE class_name = VALUES(class_name)
+                INSERT INTO sales_trainees (name, student_id, class_name, created_at)
+                VALUES (%s, %s, %s, NOW())
+                ON DUPLICATE KEY UPDATE
+                  student_id = COALESCE(VALUES(student_id), student_id),
+                  class_name = COALESCE(VALUES(class_name), class_name),
+                  created_at = COALESCE(created_at, NOW())
                 """,
-                (name, class_name or None),
+                (name, student_id or None, class_name or None),
             )
             cur.execute("SELECT * FROM sales_trainees WHERE name = %s", (name,))
             row = cur.fetchone()
@@ -224,7 +238,8 @@ def get_session(session_id: int) -> dict | None:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT s.*, t.name AS trainee_name
+                SELECT s.*, t.name AS trainee_name, t.student_id AS student_id,
+                       t.class_name AS class_name
                 FROM sessions s
                 LEFT JOIN sales_trainees t ON t.trainee_id = s.trainee_id
                 WHERE s.session_id = %s
@@ -320,43 +335,42 @@ def _get_chroma():
 def vector_search(query: str, n_results: int = 5) -> list[dict]:
     """用离线哈希 embedding 检索（无需外部服务/模型下载）。
 
-    知识库已统一为哈希 embedding（见 backend/embedding.py）。
-    若将来切换到 Ollama 等语义 embedding，需同时重建整库。
+    实际检索走 backend/vector_index.py 的内存精确索引：切片与向量存放在
+    MySQL rag_chunks 表。不再调用 Chroma 原生查询——chromadb 1.5.9 的
+    Rust 绑定在本机 Python 3.12 上会段错误，把整个后端进程带走。
     """
-    from .embedding import embed_text
+    from . import vector_index
 
-    col = _get_chroma().get_collection(CHROMA_COLLECTION)
-    results = col.query(query_embeddings=[embed_text(query)], n_results=n_results)
-    hits = []
-    for i, cid in enumerate(results["ids"][0]):
-        hits.append({
-            "id": cid,
-            "document": results["documents"][0][i],
-            "metadata": results["metadatas"][0][i],
-            "distance": results["distances"][0][i],
-        })
-    return hits
+    return vector_index.search(query, n_results=n_results)
 
 
 def vector_search_by_embedding(embedding: list[float], n_results: int = 5) -> list[dict]:
     """用外部传入的向量检索（需与知识库同为哈希 embedding，1024 维）。"""
-    from .embedding import VECTOR_DIM
+    from . import vector_index
 
-    if len(embedding) != VECTOR_DIM:
-        raise ValueError(f"embedding 维度应为 {VECTOR_DIM}，实际 {len(embedding)}")
-    col = _get_chroma().get_collection(CHROMA_COLLECTION)
-    results = col.query(query_embeddings=[embedding], n_results=n_results)
-    hits = []
-    for i, cid in enumerate(results["ids"][0]):
-        hits.append({
-            "id": cid,
-            "document": results["documents"][0][i],
-            "metadata": results["metadatas"][0][i],
-            "distance": results["distances"][0][i],
-        })
-    return hits
+    return vector_index.search_by_embedding(embedding, n_results=n_results)
 
 
 def vector_stats() -> dict:
-    col = _get_chroma().get_collection(CHROMA_COLLECTION)
-    return {"collection": CHROMA_COLLECTION, "count": col.count()}
+    """知识库统计（只读 MySQL，不触碰 Chroma 原生库）。"""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM rag_chunks")
+            n = int(cur.fetchone()[0])
+    return {"collection": CHROMA_COLLECTION, "count": n, "backend": "mysql+memory"}
+
+
+def list_rag_chunks() -> list[dict]:
+    """读取全部切片（含 float32 向量字节串），供内存索引加载。"""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT chunk_id, source_path, title, heading_path, category,
+                       document_id, content, vector, embedding_model
+                FROM rag_chunks
+                """
+            )
+            rows = cur.fetchall()
+            cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, r)) for r in rows]
