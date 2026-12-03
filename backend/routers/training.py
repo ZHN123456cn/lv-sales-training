@@ -19,6 +19,7 @@ from agent.session import Session, SessionManager
 from .. import database as db
 from ..core.agent_manager import AgentManager
 from ..dependencies import get_agent_manager, get_session_manager
+from ..report_parser import parse_report
 from ..retrieval import retrieval_for_evaluation
 from ..training_scenarios import (
     COACH_EVALUATION_DIMENSIONS,
@@ -286,9 +287,14 @@ async def _evaluate_impl(
                 r"(?:综合得分|总分|总评|总计)[^\d]{0,10}(\d+(?:\.\d+)?)", evaluation
             )
             total_score = float(score_match.group(1)) if score_match else None
+            # 结构化字段（五维分/亮点/待改进/引用原句/示范话术/总结）一并落库：
+            # 只存 markdown 的话，"同一学员跨场次维度变化"只能靠解析文本，
+            # 而每次报告的措辞并不稳定，等于把统计押在模型的语气上。
+            structured = parse_report(evaluation)
             db_report_id = db.save_coach_report(
                 db_sid, trainee_id, scenario.id, evaluation, total_score,
                 citations=retrieval["citations_json"],
+                structured=structured,
             )
             db.end_session(db_sid)
     except Exception as exc:  # noqa: BLE001

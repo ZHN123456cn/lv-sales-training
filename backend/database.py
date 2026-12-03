@@ -274,26 +274,45 @@ def save_coach_report(
     dimension_scores: dict | None = None,
     report_type: str = "latest_with_growth",
     citations: str | None = None,
+    structured: dict | None = None,
 ) -> int:
     """保存教练报告，返回 report_id。
 
     citations: 本次评估注入的知识库切片清单（JSON 字符串，见 backend/retrieval.py）。
     存它的目的不是展示，是让「报告里那句示范话术从哪来」可追溯——出了争议能查。
+
+    structured: report_parser.parse_report() 的产物（strengths / weaknesses /
+    evidence_quotes / rewrite_suggestions / growth_summary）。不传则对应列留 NULL，
+    表示"没解析"而不是"解析为空"，两者在排查时含义不同。
     """
+    structured = structured or {}
+    strengths = structured.get("strengths")
+    weaknesses = structured.get("weaknesses")
+    evidence = structured.get("evidence_quotes")
+    rewrites = structured.get("rewrite_suggestions")
+    summary = structured.get("growth_summary") or None
+    if dimension_scores is None:
+        dimension_scores = structured.get("dimension_scores") or None
+
+    def _json(value):
+        return json.dumps(value, ensure_ascii=False) if value else None
+
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO coach_reports
                   (trainee_id, scenario_id, session_id, report_type, total_score,
-                   dimension_scores, markdown_report, citations, created_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                   dimension_scores, strengths, weaknesses, evidence_quotes,
+                   rewrite_suggestions, growth_summary, markdown_report, citations,
+                   created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
                 """,
                 (
                     trainee_id, scenario_id, session_id, report_type, total_score,
-                    json.dumps(dimension_scores, ensure_ascii=False) if dimension_scores else None,
-                    report_text,
-                    citations,
+                    _json(dimension_scores), _json(strengths), _json(weaknesses),
+                    _json(evidence), _json(rewrites), summary,
+                    report_text, citations,
                 ),
             )
             return int(cur.lastrowid)
