@@ -48,15 +48,33 @@ _PURCHASE_SIGNALS = (
     "开票吧", "那就定这只", "就它了", "那我走了", "拿全新的看看",
 )
 
+# 收尾性结束语：客户用这些话表示本次演练已结束。与成交信号分开列出，
+# 便于单独维护和质检；两者任一命中即触发 endPractice。
+_FAREWELL_SIGNALS = (
+    "明天见", "回头见", "下次见", "改天见", "回头联系", "再联系",
+    "先走了", "我先走了", "那我走了", "我回去了", "先回去了",
+    "今天就到这", "今天先这样", "就这样吧", "先这样吧",
+    "拜拜", "再见", "goodbye", "see you",
+)
+
 
 def detect_purchase_commitment(text: str) -> bool:
-    """判断顾客文本里是否含明确成交信号（标记本身或购买话术）。"""
+    """判断顾客文本里是否含明确成交/收尾信号（标记本身或话术兜底）。"""
     if not text:
         return False
     upper = text.upper()
     if END_TRAINING_MARKER.upper() in upper:
         return True
-    return any(signal in text for signal in _PURCHASE_SIGNALS)
+    if any(signal in text for signal in _PURCHASE_SIGNALS):
+        return True
+    # 结束语要求出现在句末或独立成句，避免"明天见不到"这类否定句误判
+    for signal in _FAREWELL_SIGNALS:
+        idx = text.rfind(signal)
+        if idx >= 0:
+            tail = text[idx + len(signal):].strip(" 。！!，,~～\n\t")
+            if not tail:
+                return True
+    return False
 
 
 class ChatRequest(BaseModel):

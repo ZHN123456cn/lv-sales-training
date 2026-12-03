@@ -5,22 +5,42 @@
 
 const BASE = '/api'
 
+// 教练评价要跑 LLM，允许较长；其余接口 30s 足够。
+// 超时主动 abort，避免后端卡住时前端无限转圈。
+const TIMEOUT_MS = {
+  '/training/evaluate': 180_000,
+}
+const DEFAULT_TIMEOUT_MS = 30_000
+
 async function request(path, options = {}) {
-  const res = await fetch(`${BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-  })
-  if (!res.ok) {
-    let detail = res.statusText
-    try {
-      const err = await res.json()
-      detail = err.detail || err.message || detail
-    } catch {
-      // ignore
+  const controller = new AbortController()
+  const timeoutMs = TIMEOUT_MS[path] ?? DEFAULT_TIMEOUT_MS
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(`${BASE}${path}`, {
+      headers: { 'Content-Type': 'application/json' },
+      ...options,
+      signal: options.signal ?? controller.signal,
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        const err = await res.json()
+        detail = err.detail || err.message || detail
+      } catch {
+        // ignore
+      }
+      throw new Error(detail)
     }
-    throw new Error(detail)
+    return await res.json()
+  } catch (err) {
+    if (err.name === 'AbortError' && !options.signal) {
+      throw new Error(`请求超时（${Math.round(timeoutMs / 1000)}秒），请重试或检查后端服务`)
+    }
+    throw err
+  } finally {
+    clearTimeout(timer)
   }
-  return res.json()
 }
 
 // ----- Sessions -----
