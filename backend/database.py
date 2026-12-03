@@ -1,8 +1,8 @@
-"""数据访问层：MySQL 业务库 + Chroma 向量库。
+"""数据访问层：MySQL 业务库 + 知识库切片。
 
 设计原则：
 - MySQL 负责结构化业务数据（学员/场景/会话/对话轮次/教练报告）
-- Chroma 负责 RAG 向量检索
+- MySQL 同时保存 RAG 切片与向量（rag_chunks），检索由 vector_index 在内存完成
 - 现有 SessionManager 仍管理 Agent 对话状态（JSON 文件），本层做双写持久化
 - 所有 SQL 参数绑定，防注入
 - 连接按需创建（pymysql 非线程安全，不共享连接）
@@ -30,10 +30,9 @@ MYSQL_CONFIG: dict[str, Any] = {
     "autocommit": True,
 }
 
-CHROMA_PERSIST_DIR = PROJECT_ROOT / "data" / "chroma_db"
-CHROMA_COLLECTION = "lv_sales_training_rag"
-
-_chroma_client = None
+# 知识库集合标识。名字沿用旧 Chroma 集合名，便于和历史数据/报告对照，
+# 但它现在只是 rag_chunks 的逻辑命名，不再对应任何 Chroma 集合。
+KB_COLLECTION = "lv_sales_training_rag"
 
 
 def get_conn() -> pymysql.connections.Connection:
@@ -320,24 +319,15 @@ def get_reports(session_id: int | None = None, trainee_id: int | None = None) ->
 
 
 # ---------------------------------------------------------------------------
-# Chroma 向量检索
+# 知识库检索（MySQL 存切片 + 内存精确余弦，见 backend/vector_index.py）
 # ---------------------------------------------------------------------------
-
-def _get_chroma():
-    global _chroma_client
-    if _chroma_client is None:
-        import chromadb
-
-        _chroma_client = chromadb.PersistentClient(path=str(CHROMA_PERSIST_DIR))
-    return _chroma_client
-
 
 def vector_search(query: str, n_results: int = 5) -> list[dict]:
     """用离线哈希 embedding 检索（无需外部服务/模型下载）。
 
-    实际检索走 backend/vector_index.py 的内存精确索引：切片与向量存放在
-    MySQL rag_chunks 表。不再调用 Chroma 原生查询——chromadb 1.5.9 的
-    Rust 绑定在本机 Python 3.12 上会段错误，把整个后端进程带走。
+    检索走 backend/vector_index.py 的内存精确索引：切片与向量存放在
+    MySQL rag_chunks 表。此前依赖 Chroma，但其原生查询在本机必崩
+    （见 data/_archive/README.md），已整体替换。
     """
     from . import vector_index
 
@@ -352,12 +342,12 @@ def vector_search_by_embedding(embedding: list[float], n_results: int = 5) -> li
 
 
 def vector_stats() -> dict:
-    """知识库统计（只读 MySQL，不触碰 Chroma 原生库）。"""
+    """知识库统计：只查 MySQL，不加载任何向量索引。"""
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) FROM rag_chunks")
             n = int(cur.fetchone()[0])
-    return {"collection": CHROMA_COLLECTION, "count": n, "backend": "mysql+memory"}
+    return {"collection": KB_COLLECTION, "count": n, "backend": "mysql+memory"}
 
 
 def list_rag_chunks() -> list[dict]:

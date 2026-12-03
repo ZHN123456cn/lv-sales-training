@@ -2,11 +2,16 @@
 
 可重复执行（幂等）：MySQL 用 INSERT ... ON DUPLICATE KEY UPDATE，Chroma upsert。
 
-注意：本脚本导入原始 qwen3 语义向量。当前知识库已切换为离线哈希 embedding，
-如需重建请运行 rebuild_chroma.py（本脚本仅保留历史迁移记录用途）。
+注意：本脚本导入的是原始 qwen3 语义向量。当前知识库为离线哈希 embedding，
+重建向量请运行 migrate_rag_chunks.py --rebuild。
 
 用法：
     python backend/scripts/migrate_to_mysql_chroma.py
+
+历史脚本（2026-12 之前）：其中的 Chroma 部分已不可用——chromadb 1.5.9
+在本机 Python 3.12 上会段错误，且知识库已迁到 MySQL rag_chunks。
+仅 MySQL 六张表的 DDL 与业务数据迁移逻辑仍有参考价值；
+切片迁移请看 migrate_rag_chunks.py。
 """
 from __future__ import annotations
 

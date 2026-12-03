@@ -25,8 +25,8 @@ from .core.agent_manager import AgentManager
 from .routers import agents, chat, knowledge, sessions, tools, training
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-CHROMA_DIR = PROJECT_ROOT / "data" / "chroma_db"
-CHROMA_LOCK = CHROMA_DIR / ".backend.lock"
+DATA_DIR = PROJECT_ROOT / "data"
+LOCK_PATH = DATA_DIR / ".backend.lock"
 
 
 @asynccontextmanager
@@ -35,9 +35,9 @@ async def lifespan(app: FastAPI):
     # 启动前先抢数据目录的所有权。抢不到说明已有后端在跑：
     # 两个进程共写会话 JSON / 知识库目录会互相覆盖，
     # 且旧版本曾因此把 Chroma 索引写坏，只能从源头禁止。
-    if not single_instance.acquire(CHROMA_LOCK):
+    if not single_instance.acquire(LOCK_PATH):
         raise RuntimeError(
-            f"另一个后端实例正在运行（锁文件记录的 pid={single_instance.holder_pid(CHROMA_LOCK)}）。"
+            f"另一个后端实例正在运行（锁文件记录的 pid={single_instance.holder_pid(LOCK_PATH)}）。"
             "两个进程会同时写会话文件与知识库目录，请先停掉旧进程再启动。"
         )
     manager = AgentManager.get_instance()

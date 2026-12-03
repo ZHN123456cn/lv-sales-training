@@ -17,10 +17,13 @@ uvicorn[standard]>=0.27.0
 pydantic>=2.0.0
 python-multipart>=0.0.9
 
-# --- 数据层（MySQL + Chroma）---
+# --- 数据层（MySQL）---
 pymysql>=1.1.0
 sqlalchemy>=2.0.0
-chromadb>=1.5.9
+
+# chromadb 已移除：其 Rust 绑定在本机 Python 3.12 上新建空库即段错误，
+# 知识库改为 MySQL rag_chunks + 内存精确余弦（backend/vector_index.py）。
+# 如需回切，再单独安装并先验证 add/query 不崩，见 data/_archive/README.md。
 
 # Windows 下需要 readline 支持（Linux/Mac 内置）
 # pyreadline3>=3.4.1   # 取消注释以在 Windows 启用 readline 历史

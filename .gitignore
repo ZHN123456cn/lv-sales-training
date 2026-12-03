@@ -20,7 +20,10 @@ __pycache__/
 .env.*
 !.env.example
 *.sqlite3
+# 向量库归档（含损坏的 Chroma 快照）与运行时锁文件
 data/chroma_db/
+data/_archive/
+data/.backend.lock
 /*.docx
 .workbuddy/
 data/db_view.html

@@ -9,9 +9,11 @@
 - 非语义向量，基于字符 n-gram 重合度，检索质量低于神经网络 embedding
 - 与原 qwen3 向量不兼容，不能混用；切换需整库重建
 
-将来切换到真语义 embedding（如装了 Ollama）：
+将来切换到真语义 embedding（如装了 Ollama 或换 embedding API）：
 - 修改 embed_text() 实现，保持 1024 维
-- 运行 backend/scripts/rebuild_chroma.py 重建集合
+- 运行 backend/scripts/migrate_rag_chunks.py --rebuild 重算 rag_chunks.vector
+- 注意：阈值 MIN_SCORE / EVAL_MIN_SCORE 是按哈希向量标定的，
+  换模型后分数尺度完全不同，必须重跑 eval_retrieval.py 重新标定
 """
 from __future__ import annotations
 
