@@ -104,12 +104,20 @@ def build_training_graph(
 
     def coach_evaluate(state: TrainingState) -> Command:
         """节点3：教练评价（复用生产 prompt + 总分校正） -> END。"""
+        from backend.retrieval import retrieval_for_evaluation
+
         dialogue_text = "\n\n".join(
             f"{t['role']}：{t['content']}" for t in state["dialogue"]
         )
+        # 与生产 /evaluate 同源：知识库检索后再拼 prompt，否则图文两条链路
+        # 的 prompt 不同，同样的对话会评出不同的分。
+        sales_lines = [t["content"] for t in state["dialogue"] if t["role"] == "销售顾问"]
+        customer_lines = [t["content"] for t in state["dialogue"] if t["role"] == "客户"]
+        retrieval = retrieval_for_evaluation(sales_lines, customer_lines)
         evaluation_prompt = build_evaluation_prompt(
             state["scenario"], state["student_name"],
             state["student_id"], dialogue_text,
+            reference_section=retrieval["reference_section"],
         )
         session, agent = make_agent("coach")
         try:

@@ -259,21 +259,27 @@ def save_coach_report(
     total_score: float | None = None,
     dimension_scores: dict | None = None,
     report_type: str = "latest_with_growth",
+    citations: str | None = None,
 ) -> int:
-    """保存教练报告，返回 report_id。"""
+    """保存教练报告，返回 report_id。
+
+    citations: 本次评估注入的知识库切片清单（JSON 字符串，见 backend/retrieval.py）。
+    存它的目的不是展示，是让「报告里那句示范话术从哪来」可追溯——出了争议能查。
+    """
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO coach_reports
                   (trainee_id, scenario_id, session_id, report_type, total_score,
-                   dimension_scores, markdown_report, created_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
+                   dimension_scores, markdown_report, citations, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
                 """,
                 (
                     trainee_id, scenario_id, session_id, report_type, total_score,
                     json.dumps(dimension_scores, ensure_ascii=False) if dimension_scores else None,
                     report_text,
+                    citations,
                 ),
             )
             return int(cur.lastrowid)

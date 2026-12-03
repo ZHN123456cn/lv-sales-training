@@ -163,12 +163,17 @@ def build_evaluation_prompt(
     student_name: str,
     student_id: str,
     dialogue_text: str,
+    reference_section: str = "",
 ) -> str:
     """教练评价请求正文（生产 /evaluate 与质检复现必须逐字一致）。
 
     抽成函数的原因：这段文本此前内联在路由里，质检侧只能手抄一份。
     手抄的副本一定会漂移——改了一边忘了另一边，两边测的就不是同一件事。
     现在生产调它、质检生成它、回归脚本比对它。
+
+    reference_section: 检索到的【参考资料】+【资料使用要求】段，由
+    backend/retrieval.py 组织。默认空串 → 输出与未接入知识库时逐字一致，
+    这样历史复现脚本不会因为这次改造而失真。
     """
     return (
         f"请你作为 LV 销售培训教练，评价以下销售顾问的模拟演练表现。\n\n"
@@ -177,6 +182,7 @@ def build_evaluation_prompt(
         f"学号：{student_id}\n"
         f"模拟场景：{scenario.title} - {scenario.description}\n\n"
         f"【完整对话记录】\n{dialogue_text}\n\n"
+        f"{reference_section}"
         "请按照你的评价体系，给出结构化评估报告（包含各维度打分、亮点、待改进、示范话术、总结和下一步练习建议）。\n"
         "直接输出评价报告，不要包含任何思考过程。"
     )

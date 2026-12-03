@@ -13,6 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.core.agent_manager import AgentManager  # noqa: E402
+from backend.retrieval import retrieval_for_evaluation  # noqa: E402
 from backend.training_scenarios import (  # noqa: E402
     COACH_EVALUATION_DIMENSIONS,
     SCENARIOS,
@@ -39,7 +40,23 @@ def main() -> int:
     scenario = get_scenario("first_time") or SCENARIOS[0]
     print(f"[1/4] scenario = {scenario.id} / {scenario.title}")
 
-    prompt = build_evaluation_prompt(scenario, "测试学员", "2026001", DIALOGUE)
+    # 与生产 /evaluate 保持一致：同样先检索知识库再拼 prompt。
+    # 若这里不注入参考资料，探针测的 prompt 就比线上少一段，
+    # 长度、耗时、报告引用行为都会对不上，"探针通过=线上可用"就不成立。
+    sales_lines, customer_lines = [], []
+    for line in DIALOGUE.splitlines():
+        line = line.strip()
+        if line.startswith("销售顾问："):
+            sales_lines.append(line[len("销售顾问："):])
+        elif line.startswith("客户："):
+            customer_lines.append(line[len("客户："):])
+    retrieval = retrieval_for_evaluation(sales_lines, customer_lines)
+    print(f"      检索命中 {len(retrieval['hits'])} 条 | query {len(retrieval['queries'])} 句")
+
+    prompt = build_evaluation_prompt(
+        scenario, "测试学员", "2026001", DIALOGUE,
+        reference_section=retrieval["reference_section"],
+    )
     print(f"[2/4] evaluation prompt = {len(prompt)} 字")
 
     llm = LLMClient(__import__("agent.config", fromlist=["load_config"]).load_config().llm)

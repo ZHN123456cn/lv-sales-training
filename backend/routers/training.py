@@ -17,6 +17,7 @@ from agent.session import Session, SessionManager
 from .. import database as db
 from ..core.agent_manager import AgentManager
 from ..dependencies import get_agent_manager, get_session_manager
+from ..retrieval import retrieval_for_evaluation
 from ..training_scenarios import (
     COACH_EVALUATION_DIMENSIONS,
     build_customer_system_prompt,
@@ -183,6 +184,8 @@ async def evaluate(
 
     # 只取 user + assistant 的文本对话（过滤工具调用）
     dialogue_lines = []
+    sales_lines: list[str] = []
+    customer_lines: list[str] = []
     for msg in session.messages:
         role = msg.get("role")
         content = msg.get("content", "")
@@ -191,17 +194,23 @@ async def evaluate(
         # user = 销售顾问，assistant = 客户
         speaker = "销售顾问" if role == "user" else "客户"
         dialogue_lines.append(f"{speaker}：{content}")
+        (sales_lines if role == "user" else customer_lines).append(content)
 
     dialogue_text = "\n\n".join(dialogue_lines)
     if not dialogue_text:
         raise HTTPException(status_code=400, detail="对话历史为空，无法评价")
+
+    # 评估前检索知识库：教练的工具白名单是空的（挂工具会陷入调用循环、报告卡几分钟），
+    # 所以知识必须在 prompt 里就位，而不是让模型自己去查。
+    retrieval = retrieval_for_evaluation(sales_lines, customer_lines)
 
     # 切换到教练 Agent
     manager.switch_agent("coach")
 
     # 构建评价请求
     evaluation_prompt = build_evaluation_prompt(
-        scenario, req.student_name, req.student_id, dialogue_text
+        scenario, req.student_name, req.student_id, dialogue_text,
+        reference_section=retrieval["reference_section"],
     )
 
     try:
@@ -246,7 +255,8 @@ async def evaluate(
             )
             total_score = float(score_match.group(1)) if score_match else None
             db_report_id = db.save_coach_report(
-                db_sid, trainee_id, scenario.id, evaluation, total_score
+                db_sid, trainee_id, scenario.id, evaluation, total_score,
+                citations=retrieval["citations_json"],
             )
             db.end_session(db_sid)
     except Exception as exc:  # noqa: BLE001
@@ -260,5 +270,9 @@ async def evaluate(
         "db_report_id": db_report_id,
         # 便于排查"报告总分看着不对"：ok/fixed/no_total/partial/out_of_range
         "total_reconciled": total_info.get("reason"),
+        # 本次评估依据的知识（前端可展示"报告引用了哪些资料"）
+        "citations": retrieval["hits"],
+        "retrieval_query": retrieval["query"],
+        **({"retrieval_warning": retrieval["warning"]} if retrieval["warning"] else {}),
         **({"db_warning": db_error} if db_error else {}),
     }
