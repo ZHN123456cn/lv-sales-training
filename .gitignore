@@ -22,4 +22,5 @@ __pycache__/
 *.sqlite3
 data/chroma_db/
 /*.docx
-.workbuddy/data/db_view.html
+.workbuddy/
+data/db_view.html
