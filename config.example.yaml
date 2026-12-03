@@ -61,8 +61,11 @@ memory:
     inject_when_empty: true
   search:
     keyword_enabled: true
-    vector_enabled: true
-    hybrid_enabled: true
+    # 默认关闭向量检索：需本机装 Ollama 并拉取 embeddinggemma 才可用，
+    # 否则每次检索都会内部降级为关键词，日志刷 warning 但结果看不出区别。
+    # 装好后把 vector_enabled / hybrid_enabled 改回 true 即恢复混合检索。
+    vector_enabled: false
+    hybrid_enabled: false
     max_results: 5
     max_snippet_chars: 500
     embedding:
