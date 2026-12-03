@@ -180,6 +180,10 @@ async function sendMessage(text) {
     onDone: (data) => {
       customerMsg.isStreaming = false
       if (data.session_id) sessionId.value = data.session_id
+      // 后端落库失败必须让用户看见，不能再静默丢数据
+      if (data.db_warning) {
+        error.value = data.db_warning
+      }
       // 成交判定由后端在完整文本上完成（含 [[END_TRAINING]] 标记与购买话术兜底），
       // 前端只消费结果，不再逐 token 检测（避免跨 token 切断）。
       if (data.purchase_detected) {

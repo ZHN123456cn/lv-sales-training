@@ -16,6 +16,7 @@ POST /api/chat/stream
 from __future__ import annotations
 
 import json
+import logging
 import queue
 import re
 import threading
@@ -34,6 +35,7 @@ from ..dependencies import get_agent_manager, get_session_manager
 from ..training_scenarios import build_scenario_brief, get_scenario
 
 router = APIRouter(prefix="/api/chat", tags=["chat"])
+logger = logging.getLogger(__name__)
 
 # 顾客决定购买时的兜底信号。IDENTITY.md 要求顾客在末尾输出 [[END_TRAINING]]，
 # 但模型偶尔不遵守（标记缺失或跨 token 被吞）。这里在**后端完整文本**上做一次
@@ -309,6 +311,9 @@ def _run_agent_stream(
         tags = parse_customer_tags(customer_raw) if is_customer else {}
 
         # 持久化本轮对话到 MySQL（顾客 Agent 才落库；教练评价由 training 路由落库）
+        # 注意：落库失败不能阻断对话，但**必须留下痕迹**——
+        # 历史上有过 except: pass 导致整场对话静默丢失、用户毫不知情的事故。
+        db_warning = ""
         if is_customer and full_text_parts:
             try:
                 # session.messages 末尾两条：user=销售顾问, assistant=客户
@@ -353,10 +358,19 @@ def _run_agent_stream(
                         objection=tags.get("objection", ""),
                         sales_signal=tags.get("signal", ""),
                     )
-            except Exception:  # noqa: BLE001 - DB 失败不阻断对话
-                pass
+                else:
+                    db_warning = "本轮对话未写入数据库：找不到对应的训练会话记录"
+                    logger.warning(
+                        "turn 落库跳过：agent_session_id=%s 在 sessions 表无对应记录（会话可能是改造前创建的）",
+                        session.id,
+                    )
+            except Exception as exc:  # noqa: BLE001 - DB 失败不阻断对话
+                db_warning = f"本轮对话未写入数据库：{exc}"
+                logger.exception("turn 落库失败：agent_session_id=%s", session.id)
 
         done_data: dict[str, Any] = {"session_id": session.id}
+        if db_warning:
+            done_data["db_warning"] = db_warning
         # 顾客 Agent：在完整文本上统一判定成交，避免前端逐片段检测被切断。
         if is_customer:
             action = tags.get("action", "").lower()
