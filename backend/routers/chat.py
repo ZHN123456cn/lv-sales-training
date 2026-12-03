@@ -344,6 +344,15 @@ def _run_agent_stream(
                             p = cur.fetchone()
                             if p and p[0]:
                                 prev_state = str(p[0])
+                # 标签缺失就写 NULL，不再兜底成 'observing'。
+                # 之前用 'observing' 填坑，导致 57/119 轮看起来都是"观察中"，
+                # 无法区分"模型真的判断顾客在观察"和"模型没输出标签"——
+                # 合规率只能靠人肉猜。写 NULL 后，缺失率就是可统计的指标。
+                if not tags.get("state") or not tags.get("emotion"):
+                    logger.warning(
+                        "顾客状态标签缺失：agent_session_id=%s turn=%s raw=%s",
+                        session.id, turn_index, (customer_raw or "")[:80],
+                    )
                 if row:
                     db_sid = int(row[0])
                     db.save_turn(
@@ -351,8 +360,8 @@ def _run_agent_stream(
                         turn_index,
                         sales_msg,
                         strip_customer_tags(customer_raw),
-                        state_before=prev_state or "observing",
-                        state_after=tags.get("state", "") or prev_state or "observing",
+                        state_before=prev_state or None,
+                        state_after=tags.get("state", "") or None,
                         emotion=tags.get("emotion", ""),
                         revealed_info=tags.get("info", ""),
                         objection=tags.get("objection", ""),

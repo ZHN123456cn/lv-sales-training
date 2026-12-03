@@ -208,10 +208,11 @@ def backfill(candidates: list[dict], apply: bool) -> None:
         prev_state = ""
         for i, (sales, cust) in enumerate(turns, 1):
             tags = parse_customer_tags(cust)
-            state_after = tags.get("state", "") or prev_state or "observing"
+            # 与线上一致：没标签就留空，不用 'observing' 冒充判断结果
+            state_after = tags.get("state", "") or None
             db.save_turn(
                 db_sid, i, sales, strip_customer_tags(cust),
-                state_before=prev_state or "observing",
+                state_before=prev_state or None,
                 state_after=state_after,
                 emotion=tags.get("emotion", ""),
                 revealed_info=tags.get("info", ""),
