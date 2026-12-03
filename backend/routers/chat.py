@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import threading
 from typing import Any
 
@@ -65,6 +66,9 @@ def detect_purchase_commitment(text: str) -> bool:
     upper = text.upper()
     if END_TRAINING_MARKER.upper() in upper:
         return True
+    # 结构化协议优先：模型给出 action 就直接采信，比关键词更准
+    if parse_customer_tags(text).get("action", "").lower() in ("purchase", "leave"):
+        return True
     if any(signal in text for signal in _PURCHASE_SIGNALS):
         return True
     # 结束语要求出现在句末或独立成句，避免"明天见不到"这类否定句误判
@@ -75,6 +79,119 @@ def detect_purchase_commitment(text: str) -> bool:
             if not tail:
                 return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# 顾客状态标签协议
+#
+# 客户 Agent 在台词后输出一行结构化标记：
+#   [state:interested] [action:continue] [emotion:好奇] [info:通勤用|怕显老]
+#   [objection:价格偏高] [signal:主动问尺寸]
+# 后端负责两件事：① 流式输出时把标记剥掉，不让学员看到；② 解析入库到 turns 表。
+# ---------------------------------------------------------------------------
+TAG_FIELDS = ("state", "action", "emotion", "info", "objection", "signal")
+# 只认白名单字段名，避免把正文里正常的 [1]、[备注] 之类当成标记
+_TAG_RE = re.compile(r"\[(" + "|".join(TAG_FIELDS) + r")\s*:\s*([^\]]*)\]", re.I)
+_END_MARKER_RE = re.compile(r"\[\[\s*END_TRAINING\s*\]\]", re.I)
+# 单个数据标签的合理最大长度，超过这个长度还没闭合就当成正文
+_MAX_TAG_LEN = 80
+# "无" 的各种写法，统一归一成空串
+_EMPTY_VALUES = {"", "none", "null", "n/a", "na", "无", "-", "—"}
+
+
+def parse_customer_tags(text: str) -> dict[str, str]:
+    """从顾客完整回复里解析状态标签，返回六个字段（缺失为空串）。
+
+    同一字段出现多次时：info 合并（| 分隔），其余取首次出现的值。
+    """
+    result: dict[str, str] = {f: "" for f in TAG_FIELDS}
+    if not text:
+        return result
+    for m in _TAG_RE.finditer(text):
+        key = m.group(1).lower()
+        value = m.group(2).strip()
+        if value.lower() in _EMPTY_VALUES:
+            continue
+        if key == "info":
+            parts = [p.strip() for p in value.split("|") if p.strip()]
+            merged = [p for p in result["info"].split("|") if p] if result["info"] else []
+            for p in parts:
+                if p.lower() not in _EMPTY_VALUES and p not in merged:
+                    merged.append(p)
+            result["info"] = "|".join(merged)
+        elif not result[key]:
+            result[key] = value
+    return result
+
+
+def strip_customer_tags(text: str) -> str:
+    """去掉完整文本里的状态标签与结束标记（用于落库和非流式场景）。"""
+    if not text:
+        return ""
+    cleaned = _END_MARKER_RE.sub("", _TAG_RE.sub("", text))
+    # 标签行剥离后可能留下空行，收一下尾部空白
+    return cleaned.strip()
+
+
+class TagStripper:
+    """流式剥离器：按 token 喂入，吐出去掉标签后的可见文本。
+
+    难点是标签会被切成多个 token（`[sta` + `te:interested]`），
+    所以遇到 `[` 就先把尾巴缓冲住，等闭合后再判断是标签还是正文。
+    """
+
+    def __init__(self) -> None:
+        self._buf = ""
+
+    def feed(self, chunk: str) -> str:
+        if chunk:
+            self._buf += chunk
+        return self._drain(final=False)
+
+    def flush(self) -> str:
+        return self._drain(final=True)
+
+    def _drain(self, final: bool) -> str:
+        out: list[str] = []
+        while self._buf:
+            idx = self._buf.find("[")
+            if idx < 0:
+                out.append(self._buf)
+                self._buf = ""
+                break
+            if idx > 0:
+                out.append(self._buf[:idx])
+                self._buf = self._buf[idx:]
+
+            # 这里 self._buf 一定以 [ 开头
+            if self._buf.startswith("[["):
+                m = _END_MARKER_RE.match(self._buf)
+                if m:
+                    self._buf = self._buf[m.end():]
+                    continue
+                # 可能是被切断的 [[END_TRAINING]]，先等
+                if not final and len(self._buf) < len(END_TRAINING_MARKER):
+                    break
+                out.append(self._buf[0])
+                self._buf = self._buf[1:]
+                continue
+
+            m = _TAG_RE.match(self._buf)
+            if m:
+                self._buf = self._buf[m.end():]
+                continue
+
+            close = self._buf.find("]")
+            if close < 0:
+                # 没有闭合：短尾巴可能是被切断的标签，长尾巴按正文处理
+                if not final and len(self._buf) <= _MAX_TAG_LEN:
+                    break
+                out.append(self._buf[0])
+                self._buf = self._buf[1:]
+                continue
+            out.append(self._buf[: close + 1])
+            self._buf = self._buf[close + 1:]
+        return "".join(out)
 
 
 class ChatRequest(BaseModel):
@@ -137,6 +254,10 @@ def _run_agent_stream(
             "truncated": truncated,
         }))
 
+    # 顾客台词带 [state:xxx] 一类状态标签，必须实时剥离后才推给前端，
+    # 否则学员会看到一堆方括号（标签常被切成多个 token，所以要缓冲处理）。
+    stripper = TagStripper() if is_customer else None
+
     def _worker() -> None:
         try:
             loop = manager.get_or_create_loop(session)
@@ -146,7 +267,16 @@ def _run_agent_stream(
                 on_tool_result=_on_tool_result,
             ):
                 full_text_parts.append(token)
-                event_queue.put(("token", {"content": token}))
+                if stripper is None:
+                    event_queue.put(("token", {"content": token}))
+                    continue
+                visible = stripper.feed(token)
+                if visible:
+                    event_queue.put(("token", {"content": visible}))
+            if stripper is not None:
+                tail = stripper.flush()
+                if tail:
+                    event_queue.put(("token", {"content": tail}))
             event_queue.put(None)  # 结束标记
         except Exception as exc:  # noqa: BLE001
             error_holder.append(exc)
@@ -174,9 +304,23 @@ def _run_agent_stream(
         if manager.config.session.auto_save:
             session_mgr.save_session(session)
 
+        # 状态标签解析：从顾客完整回复里提取 state/action/emotion/info/objection/signal
+        customer_raw = "".join(full_text_parts)
+        tags = parse_customer_tags(customer_raw) if is_customer else {}
+
         # 持久化本轮对话到 MySQL（顾客 Agent 才落库；教练评价由 training 路由落库）
         if is_customer and full_text_parts:
             try:
+                # session.messages 末尾两条：user=销售顾问, assistant=客户
+                sales_msg = ""
+                recent = [m for m in session.messages if m.get("role") in ("user", "assistant")]
+                if recent:
+                    if recent[-1].get("role") == "user":
+                        sales_msg = recent[-1].get("content", "")
+                    elif len(recent) >= 2:
+                        sales_msg = recent[-2].get("content", "")
+                turn_index = len(recent) // 2
+
                 with db.get_conn() as conn:
                     with conn.cursor() as cur:
                         cur.execute(
@@ -184,25 +328,47 @@ def _run_agent_stream(
                             (session.id,),
                         )
                         row = cur.fetchone()
+                        prev_state = ""
+                        if row:
+                            # 上一轮的 state_after 就是本轮的 state_before
+                            cur.execute(
+                                "SELECT state_after FROM turns WHERE session_id = %s "
+                                "AND turn_index < %s ORDER BY turn_index DESC LIMIT 1",
+                                (int(row[0]), turn_index),
+                            )
+                            p = cur.fetchone()
+                            if p and p[0]:
+                                prev_state = str(p[0])
                 if row:
                     db_sid = int(row[0])
-                    # session.messages 末尾两条：user=销售顾问, assistant=客户
-                    sales_msg, customer_msg = "", "".join(full_text_parts)
-                    recent = [m for m in session.messages if m.get("role") in ("user", "assistant")]
-                    if recent:
-                        if recent[-1].get("role") == "user":
-                            sales_msg = recent[-1].get("content", "")
-                        elif len(recent) >= 2:
-                            sales_msg = recent[-2].get("content", "")
-                    turn_index = len(recent) // 2
-                    db.save_turn(db_sid, turn_index, sales_msg, customer_msg)
+                    db.save_turn(
+                        db_sid,
+                        turn_index,
+                        sales_msg,
+                        strip_customer_tags(customer_raw),
+                        state_before=prev_state or "observing",
+                        state_after=tags.get("state", "") or prev_state or "observing",
+                        emotion=tags.get("emotion", ""),
+                        revealed_info=tags.get("info", ""),
+                        objection=tags.get("objection", ""),
+                        sales_signal=tags.get("signal", ""),
+                    )
             except Exception:  # noqa: BLE001 - DB 失败不阻断对话
                 pass
 
         done_data: dict[str, Any] = {"session_id": session.id}
         # 顾客 Agent：在完整文本上统一判定成交，避免前端逐片段检测被切断。
-        if is_customer and detect_purchase_commitment("".join(full_text_parts)):
-            done_data["purchase_detected"] = True
+        if is_customer:
+            action = tags.get("action", "").lower()
+            if action in ("purchase", "leave"):
+                done_data["purchase_detected"] = True
+                done_data["end_reason"] = action
+            elif detect_purchase_commitment(customer_raw):
+                done_data["purchase_detected"] = True
+                done_data["end_reason"] = "signal"
+            # 带上本轮状态，前端可用于展示客户情绪变化
+            if tags:
+                done_data["customer_state"] = tags.get("state", "")
         yield _sse_event("done", done_data)
 
     except Exception as exc:  # noqa: BLE001

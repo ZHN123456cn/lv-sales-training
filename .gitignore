@@ -10,6 +10,10 @@ codeview.md
 .debug_memory_tmp/
 skills/
 workspace*/
+# 客户 Agent 的提示词属于代码，必须纳入版本控制；其余 workspace 内容是运行时数据
+!workspace_customer/
+workspace_customer/*
+!workspace_customer/IDENTITY.md
 __pycache__/
 .pytest_cache/
 *.pyc

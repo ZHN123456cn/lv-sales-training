@@ -32,6 +32,8 @@ const displayContent = computed(() => {
   text = text.replace(/<\/?think>/gi, '')
   // 移除自动结束标记
   text = text.replace(/\[\[END_TRAINING\]\]/gi, '')
+  // 移除顾客状态标签（后端流式已剥离，这里是双保险，防跨 token 切断漏出）
+  text = text.replace(/\[(state|action|emotion|info|objection|signal)\s*:[^\]]*\]/gi, '')
   return text.trim()
 })
 
