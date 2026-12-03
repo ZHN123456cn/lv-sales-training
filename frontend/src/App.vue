@@ -43,6 +43,10 @@ const evaluationLoading = ref(false)
 // 报告生成后从 MySQL 回读的快照。界面上的姓名/学号是本地 state 回显，
 // 只有回读才能证明"这份报告真的进了库"，而不是前端自己拼给你看的。
 const dbVerify = ref(null)
+// 报告的解析结果（五维分数 + 亮点/待改进/引用原句/示范话术/总结）。
+// 由后端 report_parser 从 markdown 里解出来，这里只负责展示，不自己再解析一遍：
+// 两处解析必然出现两种口径，学员看到的分数和库里存的分数就会对不上。
+const reportStructured = ref(null)
 
 // ----- 错误 -----
 const error = ref(null)
@@ -223,6 +227,7 @@ async function endPractice() {
 
   evaluationLoading.value = true
   evaluation.value = ''
+  reportStructured.value = null
   stage.value = 'evaluation'
 
   try {
@@ -233,6 +238,7 @@ async function endPractice() {
       scenario_id: currentScenario.value.id,
     })
     evaluation.value = data.evaluation
+    reportStructured.value = data.report_structured || null
     if (data.db_warning) console.warn('教练报告落库失败:', data.db_warning)
     if (data.db_report_id) console.info('报告已落库 ID:', data.db_report_id)
 
@@ -272,6 +278,7 @@ function restartTraining() {
   currentScenario.value = null
   evaluation.value = ''
   dbVerify.value = null
+  reportStructured.value = null
   error.value = null
   stage.value = 'welcome'
 }
@@ -385,6 +392,7 @@ const headerTitle = computed(() => {
         :scenario-title="currentScenario?.title || ''"
         :loading="evaluationLoading"
         :db-verify="dbVerify"
+        :report-structured="reportStructured"
         @restart="restartTraining"
         @back="stage = 'practicing'"
       />

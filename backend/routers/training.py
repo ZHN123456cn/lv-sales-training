@@ -269,6 +269,10 @@ async def _evaluate_impl(
     # 持久化教练报告到 MySQL（从 session 找回 db_session_id）
     db_report_id = None
     db_error = None
+    # 提出来先声明：落库那段在 try 里，一旦落库抛异常，返回体仍要能拿到
+    # 已经解析好的结构化结果——报告本身已经生成，不该因为写库失败就连
+    # 维度分一起丢掉。
+    structured: dict = {}
     try:
         with db.get_conn() as conn:
             with conn.cursor() as cur:
@@ -306,6 +310,11 @@ async def _evaluate_impl(
         "student_id": req.student_id,
         "scenario": scenario.title,
         "db_report_id": db_report_id,
+        # 五维分数与四段结构化内容：既落库也回传。
+        # 只落库不回传的话"解析出来了"只在 SQL 里成立，报告页仍然是一坨文本，
+        # 用户看不到也没法核对。
+        "dimension_scores": structured.get("dimension_scores") or None,
+        "report_structured": structured or None,
         # 便于排查"报告总分看着不对"：ok/fixed/no_total/partial/out_of_range
         "total_reconciled": total_info.get("reason"),
         # 本次评估依据的知识（前端可展示"报告引用了哪些资料"）

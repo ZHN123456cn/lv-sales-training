@@ -14,6 +14,9 @@ const props = defineProps({
   loading: { type: Boolean, default: false },
   // 报告生成后从 MySQL 回读的快照；null 表示没回读（例如落库失败）
   dbVerify: { type: Object, default: null },
+  // 后端 report_parser.parse_report() 的结果。null = 没解析出来或接口没回传，
+  // 与"解析出来但是空"要区分开，所以不默认成 {}。
+  reportStructured: { type: Object, default: null },
 })
 
 const emit = defineEmits(['restart', 'back'])
@@ -25,6 +28,38 @@ const displayEvaluation = computed(() => {
   text = text.replace(/<think>[\s\S]*?<\/think>/gi, '')
   text = text.replace(/<\/?think>/gi, '')
   return text.trim()
+})
+
+/**
+ * 五维分数 → 可渲染的条形数据。
+ * 量纲从数据里读：报告按 10 分制写（`| 接待礼仪 | 2/10 |`），但换一版提示词
+ * 就可能变成 20 分制，写死 10 会让条形直接溢出到 100% 以上。
+ */
+const dimensionBars = computed(() => {
+  const raw = props.reportStructured?.dimension_scores
+  if (!raw || typeof raw !== 'object') return []
+  const entries = Object.entries(raw).filter(
+    ([, v]) => typeof v === 'number' && Number.isFinite(v)
+  )
+  if (!entries.length) return []
+  const maxSeen = Math.max(...entries.map(([, v]) => v))
+  const scale = maxSeen > 10 ? Math.ceil(maxSeen) : 10
+  return entries.map(([name, score]) => ({
+    name,
+    score,
+    scale,
+    pct: Math.max(2, Math.min(100, Math.round((score / scale) * 100))),
+  }))
+})
+
+const dimensionSum = computed(() =>
+  dimensionBars.value.reduce((s, d) => s + d.score, 0)
+)
+
+/** 待改进条目：报告正文里已经写了，这里只取标题做速览 */
+const weaknessTitles = computed(() => {
+  const list = props.reportStructured?.weaknesses
+  return Array.isArray(list) ? list.slice(0, 5) : []
 })
 </script>
 
@@ -45,6 +80,30 @@ const displayEvaluation = computed(() => {
       </div>
 
       <div v-else class="evaluation-content">
+        <!-- 五维分数：结构化数据，不再让人从正文里自己找 -->
+        <div v-if="dimensionBars.length" class="dim-panel">
+          <div class="dim-head">
+            <span>五维得分</span>
+            <span class="dim-total">{{ dimensionSum }} / {{ dimensionBars[0].scale * dimensionBars.length }}</span>
+          </div>
+          <div v-for="d in dimensionBars" :key="d.name" class="dim-row">
+            <span class="dim-name">{{ d.name }}</span>
+            <div class="dim-track"><i class="dim-fill" :style="{ width: d.pct + '%' }"></i></div>
+            <span class="dim-score">{{ d.score }}<em>/{{ d.scale }}</em></span>
+          </div>
+          <p class="dim-note">分数由报告正文解析得出，与数据库记录同源。</p>
+        </div>
+
+        <!-- 待改进速览：点不出正文时这一屏也能用 -->
+        <div v-else-if="weaknessTitles.length" class="dim-panel dim-panel-plain">
+          <div class="dim-head">
+            <span>待改进项</span>
+          </div>
+          <ul class="weak-list">
+            <li v-for="(w, i) in weaknessTitles" :key="i">{{ w.problem || w.title }}</li>
+          </ul>
+        </div>
+
         <!-- 简单的 markdown 渲染：保留换行 -->
         <div class="markdown-body">{{ displayEvaluation }}</div>
 
@@ -83,6 +142,81 @@ const displayEvaluation = computed(() => {
 .evaluation-loading p {
   margin-top: 16px;
   font-size: 14px;
+}
+.dim-panel {
+  margin-bottom: 16px;
+  padding: 18px 20px;
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
+  border-left: 3px solid var(--accent, #b8956a);
+  text-align: left;
+}
+.dim-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+  margin-bottom: 12px;
+}
+.dim-total {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent, #b8956a);
+}
+.dim-row {
+  display: grid;
+  grid-template-columns: 72px 1fr 54px;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.dim-name {
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dim-track {
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(128, 128, 128, 0.22);
+  overflow: hidden;
+}
+.dim-fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--accent, #b8956a), #d9bd93);
+  transition: width 0.4s ease;
+}
+.dim-score {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary, inherit);
+  font-weight: 600;
+}
+.dim-score em {
+  font-style: normal;
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+.dim-note {
+  margin: 10px 0 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+  opacity: 0.8;
+}
+.weak-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.9;
+  color: var(--text-secondary);
+  text-align: left;
 }
 .markdown-body {
   white-space: pre-wrap;
