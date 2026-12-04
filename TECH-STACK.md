@@ -86,14 +86,16 @@
 | `customer_profiles` | 11 | 剧本细则：5 条生效（对应 5 个内置场景）+ 3 条历史画像（inactive）+ 1 条 `legacy_unknown` 哨兵（inactive）+ 2 条废弃画像（inactive） |
 | `sessions` | 65 | 一场演练；`agent_session_id` 桥接 JSON 会话；`customer_profile_id` 外键零孤儿 |
 | `turns` | 217 | 逐轮对话；6 个标签列统一用 NULL 表示"模型没说" |
-| `coach_reports` | 32 | 报告正文 + 总分 + 五维分 + 四段结构化列 + `citations` |
+| `coach_reports` | 33 | 报告正文 + 总分 + 五维分 + 四段结构化列 + `citations` |
 | `rag_chunks` | 56 | 知识切片 + float32 向量 |
 
-> 行数快照时间：2026-12-04 15:32（Asia/Shanghai）。
-> `sessions.status` 分布：`completed 34 / aborted 25 / active 0`。
+> 行数快照时间：2026-12-04 15:55（Asia/Shanghai）。
+> `sessions.status` 分布：`completed 38 / aborted 27 / active 0`。
 > 那 9 条历史 `active`（12:43–13:54 产生于"自动结束"修复**之前**）已用
 > `backend/scripts/reap_stale_sessions.py --minutes 80 --apply` 回收为 `aborted`，
 > 现在 active 归零。修复后由后端收口，同类会话不会再新增。
+> 优化轮次实测又产生 2 场 `active`（#60/#62，班级字段与进度条验证用），
+> 已用 `--minutes 5 --apply` 收尾；`ended_at` 空值 0。
 > 滞留回收阈值是 6 小时（`SESSION_STALE_MINUTES`，默认 360），刻意保守：
 > provider 抖动时单轮对话可能到 150s，不能按"几十分钟"判死。
 > 手动回收：`D:\anaconda3\python.exe backend\scripts\reap_stale_sessions.py`。
