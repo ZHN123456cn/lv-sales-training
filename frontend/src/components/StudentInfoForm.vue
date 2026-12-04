@@ -8,10 +8,17 @@ import { ref } from 'vue'
 const emit = defineEmits(['submit', 'back'])
 const name = ref('')
 const studentId = ref('')
+// Optional. The DB has a class_name column and upsert_trainee writes it,
+// but nothing ever sent a value -- so it was NULL for every trainee.
+const className = ref('')
 
 function handleSubmit() {
   if (!name.value.trim() || !studentId.value.trim()) return
-  emit('submit', { name: name.value.trim(), id: studentId.value.trim() })
+  emit('submit', {
+    name: name.value.trim(),
+    id: studentId.value.trim(),
+    className: className.value.trim(),
+  })
 }
 </script>
 
@@ -40,6 +47,17 @@ function handleSubmit() {
           type="text"
           class="form-input"
           placeholder="请输入你的学号"
+          @keyup.enter="handleSubmit"
+        />
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">班级</label>
+        <input
+          v-model="className"
+          type="text"
+          class="form-input"
+          placeholder="选填，例如 2026 销售 3 班"
           @keyup.enter="handleSubmit"
         />
       </div>

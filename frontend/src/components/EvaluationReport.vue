@@ -12,6 +12,8 @@ const props = defineProps({
   studentId: { type: String, default: '' },
   scenarioTitle: { type: String, default: '' },
   loading: { type: Boolean, default: false },
+  // 评价进度：后端真实阶段 + 已耗时秒数（App.vue 轮询 /training/evaluate/progress）
+  evalProgress: { type: Object, default: null },
   // 报告生成后从 MySQL 回读的快照；null 表示没回读（例如落库失败）
   dbVerify: { type: Object, default: null },
   // 后端 report_parser.parse_report() 的结果。null = 没解析出来或接口没回传，
@@ -23,6 +25,20 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['restart', 'back'])
+
+// 评价的固定阶段顺序（与后端 backend/eval_progress.py 的 STAGE_LABELS 对应）。
+// 前端只按后端给的 stage 名字点亮当前项，顺序只是用来画进度条。
+const stageList = [
+  { key: 'loading', label: '加载对话' },
+  { key: 'retrieving', label: '检索资料' },
+  { key: 'writing', label: '生成报告' },
+  { key: 'parsing', label: '核对分数' },
+  { key: 'saving', label: '写入数据库' },
+]
+
+const stageIndex = computed(
+  () => stageList.findIndex((s) => s.key === props.evalProgress?.stage),
+)
 
 /** 过滤 think 标签 */
 const displayEvaluation = computed(() => {
@@ -79,7 +95,25 @@ const weaknessTitles = computed(() => {
         <div class="typing-indicator">
           <span></span><span></span><span></span>
         </div>
-        <p>教练正在分析你的表现，请稍候...</p>
+        <p v-if="evalProgress">
+          {{ evalProgress.label }}
+          <span class="eval-elapsed">· 已用 {{ Math.floor(evalProgress.elapsed || 0) }} 秒</span>
+        </p>
+        <p v-else>教练正在分析你的表现，请稍候...</p>
+
+        <!-- 阶段条：让"在算"和"卡死"能被区分开 -->
+        <ol v-if="evalProgress" class="eval-stages">
+          <li
+            v-for="s in stageList"
+            :key="s.key"
+            :class="{
+              'is-active': s.key === evalProgress.stage,
+              'is-done': stageIndex > s.index,
+            }"
+          >
+            {{ s.label }}
+          </li>
+        </ol>
       </div>
 
       <div v-else class="evaluation-content">
@@ -122,6 +156,7 @@ const weaknessTitles = computed(() => {
           <template v-else>
             ✅ 已从数据库回读 · 会话 #{{ dbVerify.sessionId }} ·
             {{ dbVerify.traineeName }}<span v-if="dbVerify.studentId">（{{ dbVerify.studentId }}）</span>
+            <span v-if="dbVerify.className"> · {{ dbVerify.className }}</span>
             · 对话 {{ dbVerify.turns }} 轮 · 报告 {{ dbVerify.reports }} 份<span
               v-if="dbVerify.latestScore !== null"
             > · 最新总分 {{ dbVerify.latestScore }}</span>
@@ -149,6 +184,39 @@ const weaknessTitles = computed(() => {
 .evaluation-loading p {
   margin-top: 16px;
   font-size: 14px;
+}
+.eval-elapsed {
+  color: var(--text-tertiary, #8b8b8b);
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.eval-stages {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  margin: 20px auto 0;
+  padding: 0;
+  max-width: 520px;
+}
+.eval-stages li {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color, #e3e3e3);
+  color: var(--text-tertiary, #8b8b8b);
+  background: transparent;
+}
+.eval-stages li.is-done {
+  color: #4a7c59;
+  border-color: #bcd8c4;
+  background: #f2f8f4;
+}
+.eval-stages li.is-active {
+  color: #ffffff;
+  border-color: var(--accent, #b8956a);
+  background: var(--accent, #b8956a);
 }
 .dim-panel {
   margin-bottom: 16px;

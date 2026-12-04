@@ -85,6 +85,11 @@ export const trainingApi = {
     request('/training/start', { method: 'POST', body: JSON.stringify(data) }),
   evaluate: (data) =>
     request('/training/evaluate', { method: 'POST', body: JSON.stringify(data) }),
+  // 评价是 40–300s 的长调用，这里查真实阶段，供前端轮询展示进度
+  evaluateProgress: (sessionId) =>
+    request(
+      '/training/evaluate/progress?session_id=' + encodeURIComponent(sessionId),
+    ),
 }
 
 // ----- Knowledge (Chroma 向量检索) -----

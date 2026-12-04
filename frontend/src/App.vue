@@ -24,7 +24,7 @@ const stage = ref('welcome')  // welcome | student_info | scenario_select | prac
 const connected = ref(false)
 
 // ----- 培训数据 -----
-const studentInfo = ref({ name: '', id: '' })
+const studentInfo = ref({ name: '', id: '', className: '' })
 const scenarios = ref([])
 const currentScenario = ref(null)
 const sessionId = ref(null)
@@ -40,6 +40,10 @@ const messagesContainer = ref(null)
 // ----- 评价 -----
 const evaluation = ref('')
 const evaluationLoading = ref(false)
+// 评价进度：后端真实阶段 + 已耗时秒数（见 backend/eval_progress.py）
+const evalProgress = ref(null)
+let evalProgressTimer = null
+let evalStartedAt = 0
 // 报告生成后从 MySQL 回读的快照。界面上的姓名/学号是本地 state 回显，
 // 只有回读才能证明"这份报告真的进了库"，而不是前端自己拼给你看的。
 const dbVerify = ref(null)
@@ -129,6 +133,7 @@ async function startScenario(scenarioId) {
     const data = await trainingApi.start({
       student_name: studentInfo.value.name,
       student_id: studentInfo.value.id,
+      class_name: studentInfo.value.className || '',
       scenario_id: scenarioId,
     })
     sessionId.value = data.session_id
@@ -280,6 +285,43 @@ async function endPractice() {
   await runEvaluation()
 }
 
+// 评价进度轮询：后端把真实阶段记在内存里，这里每 1.5s 取一次。
+// 失败时不清空已知阶段——只把已耗时按本地时钟继续走，
+// 否则一次网络抖动就会让界面从"检索知识库"跳回"未知"。
+function startProgressPolling() {
+  stopProgressPolling()
+  evalStartedAt = Date.now()
+  const tick = async () => {
+    const localElapsed = (Date.now() - evalStartedAt) / 1000
+    try {
+      const p = await trainingApi.evaluateProgress(sessionId.value)
+      evalProgress.value = {
+        ...p,
+        elapsed: Math.max(p.elapsed || 0, localElapsed),
+      }
+    } catch (e) {
+      const prev = evalProgress.value
+      evalProgress.value = {
+        stage: prev?.stage || 'writing',
+        label: prev?.label || '教练正在生成评价报告',
+        detail: prev?.detail || '',
+        elapsed: localElapsed,
+        done: false,
+        ok: null,
+      }
+    }
+  }
+  tick()
+  evalProgressTimer = setInterval(tick, 1500)
+}
+
+function stopProgressPolling() {
+  if (evalProgressTimer) {
+    clearInterval(evalProgressTimer)
+    evalProgressTimer = null
+  }
+}
+
 async function runEvaluation() {
   // 已经在评了就别再打一次：后端对同一场演练的并发评价直接 409，
   // 前端重复请求既会刷出 409 错误，也会把"正在评估"变成一条吓人的错误横幅。
@@ -290,12 +332,15 @@ async function runEvaluation() {
   reportStructured.value = null
   reportReused.value = false
   stage.value = 'evaluation'
+  evalProgress.value = null
+  startProgressPolling()
 
   try {
     const data = await trainingApi.evaluate({
       session_id: sessionId.value,
       student_name: studentInfo.value.name,
       student_id: studentInfo.value.id,
+      class_name: studentInfo.value.className || '',
       scenario_id: currentScenario.value.id,
     })
     evaluation.value = data.evaluation
@@ -315,6 +360,7 @@ async function runEvaluation() {
           sessionId: s.session_id,
           traineeName: s.trainee_name,
           studentId: s.student_id,
+          className: s.class_name,
           turns: (snap.turns || []).length,
           reports: (snap.reports || []).length,
           latestScore: snap.reports?.[0]?.total_score ?? null,
@@ -329,6 +375,7 @@ async function runEvaluation() {
     evaluation.value = '⚠️ ' + e.message
   } finally {
     evaluationLoading.value = false
+    stopProgressPolling()
   }
 }
 
@@ -344,6 +391,8 @@ function restartTraining() {
   reportReused.value = false
   error.value = null
   autoEndNotice.value = ''
+  evalProgress.value = null
+  stopProgressPolling()
   pendingAutoEnd.value = false
   if (autoEndTimer) {
     clearTimeout(autoEndTimer)
@@ -375,7 +424,7 @@ const headerTitle = computed(() => {
         <div>
           <div class="chat-header-title">{{ headerTitle }}</div>
           <div v-if="stage === 'practicing'" class="chat-header-info">
-            学员：{{ studentInfo.name }}（{{ studentInfo.id }}） · 与客户对话中
+            学员：{{ studentInfo.name }}（{{ studentInfo.id }}<span v-if="studentInfo.className"> · {{ studentInfo.className }}</span>） · 与客户对话中
           </div>
           <div v-else class="chat-header-info">
             LV 销售培训模拟系统
@@ -465,6 +514,7 @@ const headerTitle = computed(() => {
         :student-id="studentInfo.id"
         :scenario-title="currentScenario?.title || ''"
         :loading="evaluationLoading"
+        :eval-progress="evalProgress"
         :db-verify="dbVerify"
         :report-structured="reportStructured"
         :reused="reportReused"

@@ -103,8 +103,18 @@ async def get_trainee_reports(trainee_name: str):
     """按学员姓名查询历史教练报告。"""
     trainee = db.get_trainee(trainee_name)
     if not trainee:
-        return {"reports": []}
-    return {"reports": db.get_reports(trainee_id=trainee["trainee_id"])}
+        return {"reports": [], "trainee": None}
+    return {
+        "reports": db.get_reports(trainee_id=trainee["trainee_id"]),
+        # Echo the trainee record so callers can show name / student id /
+        # class without a second round-trip.
+        "trainee": {
+            "trainee_id": trainee.get("trainee_id"),
+            "name": trainee.get("name"),
+            "student_id": trainee.get("student_id"),
+            "class_name": trainee.get("class_name"),
+        },
+    }
 
 
 @router.delete("/{session_id}")

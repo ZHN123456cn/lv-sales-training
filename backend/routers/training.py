@@ -21,6 +21,7 @@ from agent.reasoning import strip_reasoning
 from agent.session import Session, SessionManager
 
 from .. import database as db
+from .. import eval_progress
 from ..core.agent_manager import AgentManager
 from ..dependencies import get_agent_manager, get_session_manager
 from ..report_parser import parse_report
@@ -66,12 +67,20 @@ def _strip_think_tags(text: str) -> str:
 
 
 class TrainingStartRequest(BaseModel):
+    # class_name: the DB column exists and upsert_trainee writes it, but the
+    # signup form never collected it -- so it stayed NULL for every trainee
+    # and per-class stats were impossible. Optional: empty keeps the stored
+    # value (COALESCE in the upsert).
+    class_name: str = ""
+
     student_name: str = Field(..., min_length=1, description="学生姓名")
     student_id: str = Field(..., min_length=1, description="学号")
     scenario_id: str = Field(..., min_length=1, description="场景 ID")
 
 
 class EvaluateRequest(BaseModel):
+    class_name: str = ""
+
     session_id: str = Field(..., min_length=1, description="演练 Session ID")
     student_name: str = Field(..., min_length=1, description="学生姓名")
     student_id: str = Field(..., min_length=1, description="学号")
@@ -178,7 +187,11 @@ async def start_training(
     # 持久化到 MySQL：学员 + 会话（不阻断主流程，DB 失败只告警）
     db_session_id = None
     try:
-        trainee = db.upsert_trainee(req.student_name, student_id=req.student_id)
+        trainee = db.upsert_trainee(
+            req.student_name,
+            student_id=req.student_id,
+            class_name=req.class_name,
+        )
         trainee_id = int(trainee["trainee_id"])
         # customer_profile_id 必须指向真实存在的人设。此前这里取不到画像时
         # 回退成 scenario.id，等于把场景 ID 冒充成人设 ID——外键 30/36 孤儿
@@ -238,6 +251,7 @@ async def evaluate(
     try:
         return await _evaluate_impl(req, manager, session_mgr)
     except _EvaluationTimeout as exc:
+        eval_progress.finish(req.session_id, ok=False, detail=f"timeout after {exc.seconds}s")
         # 504 而不是 500：这是"上游模型太慢"，不是代码崩了。
         # 关键是不写库——宁可让用户重试，也不要留半截报告污染统计。
         raise HTTPException(
@@ -247,8 +261,29 @@ async def evaluate(
                 "通常是模型服务响应过慢，请稍后重试。"
             ),
         )
+    except HTTPException as exc:
+        eval_progress.finish(req.session_id, ok=False, detail=str(exc.detail))
+        raise
     finally:
         manager.release_session(req.session_id)
+
+
+@router.get("/evaluate/progress")
+async def evaluate_progress(session_id: str):
+    """当前这场评价跑到哪一步了。
+
+    评价是一次 40–300s 的长调用，前端只有一个转圈时用户分不清
+    "在算" 和 "卡死了"。这里返回**真实**阶段与已耗时秒数，
+    前端每 1.5s 轮询一次即可。
+
+    查不到进度不是错误：可能是评价已经结束（进度条目还在，
+    done=true），也可能是这一场根本没开始评价。
+    """
+    item = eval_progress.get(session_id)
+    if item is None:
+        return {"session_id": session_id, "stage": "idle", "label": "尚未开始评价",
+                "detail": "", "elapsed": 0, "done": False, "ok": None}
+    return item
 
 
 def _load_json_field(value: Any) -> Any:
@@ -311,6 +346,8 @@ async def _evaluate_impl(
     3. 用独立的教练配置跑评价（不动共享配置）
     4. 返回结构化评价报告并落库
     """
+    # Real stage progress for the frontend to poll (see backend/eval_progress.py).
+    eval_progress.start(req.session_id)
     scenario = get_scenario(req.scenario_id)
     if scenario is None:
         raise HTTPException(status_code=404, detail=f"场景不存在：{req.scenario_id}")
@@ -353,9 +390,23 @@ async def _evaluate_impl(
                 "reused": True,
                 "retrieval_query": "",
             })
+            eval_progress.finish(req.session_id, ok=True, detail="reused")
             return payload
 
     # 只取 user + assistant 的文本对话（过滤工具调用）
+    # Keep the trainee row in sync. The signup form may not have collected
+    # the class, but the evaluate request carries it -- record it here
+    # instead of leaving class_name NULL forever.
+    if req.class_name:
+        try:
+            db.upsert_trainee(
+                req.student_name,
+                student_id=req.student_id,
+                class_name=req.class_name,
+            )
+        except Exception:  # noqa: BLE001 - never block the evaluation
+            pass
+
     dialogue_lines = []
     sales_lines: list[str] = []
     customer_lines: list[str] = []
@@ -375,6 +426,7 @@ async def _evaluate_impl(
 
     # 评估前检索知识库：教练的工具白名单是空的（挂工具会陷入调用循环、报告卡几分钟），
     # 所以知识必须在 prompt 里就位，而不是让模型自己去查。
+    eval_progress.update(req.session_id, "retrieving")
     retrieval = retrieval_for_evaluation(sales_lines, customer_lines)
 
     # 构建评价请求
@@ -414,6 +466,7 @@ async def _evaluate_impl(
         #   abandon_on_cancel=False —— 取消会**等线程跑完**才生效，
         #   asyncio.wait_for 到了 deadline 也返回不了，超时形同虚设。
         #   run_in_executor 的 future 一取消就立刻返回，线程继续跑完但结果丢弃。
+        eval_progress.update(req.session_id, "writing")
         deadline = _evaluate_deadline_seconds(manager)
         future = asyncio.get_running_loop().run_in_executor(
             None, coach_loop.run, evaluation_prompt
@@ -428,6 +481,7 @@ async def _evaluate_impl(
             raise _EvaluationTimeout(deadline)
         # 总分是派生值，不该由模型算：实测出现过「总分 24 / 五维之和 20」。
         # 解析不完整时此处原样放行（质检器 T-TOTAL-01 会继续抓）。
+        eval_progress.update(req.session_id, "parsing")
         evaluation, total_info = reconcile_report_total(
             evaluation, COACH_EVALUATION_DIMENSIONS
         )
@@ -449,6 +503,7 @@ async def _evaluate_impl(
     # 已经解析好的结构化结果——报告本身已经生成，不该因为写库失败就连
     # 维度分一起丢掉。
     structured: dict = {}
+    eval_progress.update(req.session_id, "saving")
     try:
         if db_sid is not None and trainee_id is not None:
             import re
@@ -472,6 +527,7 @@ async def _evaluate_impl(
     except Exception as exc:  # noqa: BLE001
         db_error = str(exc)
 
+    eval_progress.finish(req.session_id, ok=True)
     return {
         "evaluation": evaluation,
         "student_name": req.student_name,

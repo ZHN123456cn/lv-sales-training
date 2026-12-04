@@ -81,12 +81,12 @@
 
 | 表 | 行数 | 作用 |
 |---|---|---|
-| `sales_trainees` | 36 | 学员（姓名 + 学号，`student_id` 独立列） |
+| `sales_trainees` | 42 | 学员（姓名 + 学号 + 班级，三列都已接通） |
 | `scenarios` | 9 | 5 个内置场景 + 同步来的场景 + `unknown` 哨兵 |
 | `customer_profiles` | 11 | 剧本细则：5 条生效（对应 5 个内置场景）+ 3 条历史画像（inactive）+ 1 条 `legacy_unknown` 哨兵（inactive）+ 2 条废弃画像（inactive） |
-| `sessions` | 59 | 一场演练；`agent_session_id` 桥接 JSON 会话；`customer_profile_id` 外键零孤儿 |
-| `turns` | 201 | 逐轮对话；6 个标签列统一用 NULL 表示"模型没说" |
-| `coach_reports` | 29 | 报告正文 + 总分 + 五维分 + 四段结构化列 + `citations` |
+| `sessions` | 65 | 一场演练；`agent_session_id` 桥接 JSON 会话；`customer_profile_id` 外键零孤儿 |
+| `turns` | 217 | 逐轮对话；6 个标签列统一用 NULL 表示"模型没说" |
+| `coach_reports` | 32 | 报告正文 + 总分 + 五维分 + 四段结构化列 + `citations` |
 | `rag_chunks` | 56 | 知识切片 + float32 向量 |
 
 > 行数快照时间：2026-12-04 15:32（Asia/Shanghai）。
@@ -111,7 +111,7 @@
 | 依赖 | 状态 |
 |---|---|
 | `langgraph>=1.0.0` | **新补**（`23d8aac`）。仅 A/B 对照与测试需要，生产不 import |
-| `sqlalchemy>=2.0.0` | **死依赖**：全项目 0 处 import，实际数据层用 `pymysql` 手写参数化 SQL |
+| `sqlalchemy>=2.0.0` | **已移除**（2026-12-04）：全项目 0 处 import，实际数据层用 `pymysql` 手写参数化 SQL |
 | `chromadb` | **已移除**：Rust 绑定在本机 Python 3.12 新建空库即段错误，检索改自研 |
 | `jieba` / `sqlite-vec` | 仅服务 `agent/memory.py` 的可选路径；`config.yaml` 里 `vector_enabled: false`，实际走关键词检索 |
 | `langchain` / `langchain-openai` / `langchain-community` | 已安装但**不在清单内**：只有根目录教学脚本需要 |
@@ -155,13 +155,14 @@ python -m backend.scripts.eval_retrieval
    （`max_retries 3` 意味着最多 4 次尝试，229s = 3 次超时 + 1 次成功）。
    本轮已做三件事：`max_retries` 3→1；新增总时长闸门 `deadline 300`（超 504 且**不写库**）；
    教练改用独立的 LLMClient（`evaluation_timeout 240`，不再被对话场景的 60s 误伤）。
-   残留问题：闸门 300s < 前端 420s 是有意的，但一次评价**仍可能跑满 300s**，
-   用户体感是"卡了三分钟"，尚未做进度条。
+   残留问题：闸门 300s < 前端 420s 是有意的，但一次评价**仍可能跑满 300s**。
+   —— 进度条已补（见第十一节 11.1），但"跑满 300s"本身没解决：
+   根因仍是非流式调用一次性读 body，要根治得改成流式生成。
 2. **Embedding 不是语义模型**：字符 n-gram 哈希只对字面重合敏感，同义改写检索不到。
    换真 embedding 必须重标 `MIN_SCORE`，旧基线作废。
 3. **未做混合召回**：MySQL 全文/ngram + RRF 融合尚未接入。
 4. **无鉴权**：接口裸奔，仅绑定 127.0.0.1，适合内网/演示，不适合公网。
-5. **`sqlalchemy` 死依赖**未清理。
+5. ~~**`sqlalchemy` 死依赖**未清理。~~ —— 2026-12-04 已从 `requirements.txt` 移除。
 6. **状态标签仍会随机丢**：提示词加固后实测 6/6 轮合规，但根因是模型遵从性，
    不是代码——没有硬约束。`turns` 里 NULL 仍然存在（含义是"模型没说"），
    统计合规率时不能把 NULL 当成 observing。
@@ -169,9 +170,10 @@ python -m backend.scripts.eval_retrieval
    `backend/scripts/reap_stale_sessions.py` 回收；新会话因为自动结束已经
    不会再积压（成交即收口，超轮也收口）。
    —— 2026-12-04 15:31 已用 `--minutes 80 --apply` 回收完毕，`active` 归零。
-8. **`class_name` 没有输入口**：DB 列在、`upsert_trainee` 也写了，但前端报名表单
-   只采集姓名 + 学号，`class_name` 永远传空 —— 全库 36 条里 34 条为 NULL
-   （另 2 条是历史迁移灌的）。想按班级统计得先把字段补进表单。
+8. ~~**`class_name` 没有输入口**~~ —— 2026-12-04 已打通（见第十一节 11.2）。
+   存量 42 条里仍有 37 条是 NULL（历史数据），要按班级统计得先回填。
+9. **浏览器 E2E 仍是手动触发**：用例已进仓库（`tests/test_e2e_auto_end_browser.py`），
+   但默认 `-m "not e2e"` 不跑——它每次要打 3 分钟真实 LLM，CI 里得配 API key 才能进。
 
 ---
 
@@ -349,3 +351,79 @@ python -m backend.scripts.eval_retrieval
 > 这是**脚本 artifact，不是产品缺陷**——同一次运行里 DB 的 `ended_at` / `created_at`
 > 已经证明评价在 42.76s 内返回并落库。正确写法：
 > `page.wait_for_function("() => document.querySelectorAll('.message').length >= N || !!document.querySelector('.evaluation-card')")`。
+
+---
+
+## 十一、优化轮次（2026-12-04 15:35–16:30，接在验收之后）
+
+### 11.1 评价进度可见（P1-①）
+
+评价是 40–300s 的长调用，之前前端只有一个转圈，用户分不清"在算"和"卡死了"。
+现在后端把**真实**阶段记在内存里，前端每 1.5s 轮询一次：
+
+| 层 | 文件 | 内容 |
+|---|---|---|
+| 后端 | `backend/eval_progress.py` | 阶段注册表：`loading → retrieving → writing → parsing → saving → done/error`，带已耗时秒数 |
+| 后端 | `backend/routers/training.py` | 在 `_evaluate_impl` 的五个真实位置打点；异常与超时路径也会 `finish(ok=False)` |
+| 后端 | `GET /api/training/evaluate/progress` | 轮询入口；查不到返回 `stage=idle`（不是错误） |
+| 前端 | `frontend/src/App.vue` | `startProgressPolling()` / `stopProgressPolling()`，轮询失败不清空已知阶段，只让本地计时继续 |
+| 前端 | `frontend/src/components/EvaluationReport.vue` | 阶段条 + "已用 N 秒" |
+
+实测（真实评价过程中轮询）：`idle → writing → done`，evaluate HTTP 200 耗时 52.42s，
+最终 `{"stage":"done","done":true,"ok":true,"elapsed":52.9}`。
+截图：`.screenshots/12_eval_progress.png`。
+
+`retrieving` / `parsing` / `saving` 都在 1.5s 以内完成，轮询间隔太大没采到——
+这是轮询频率的问题，不是打点没生效（打点位置在代码里是确定的）。
+
+### 11.2 班级字段打通（P2-④）
+
+`sales_trainees.class_name` 这一列一直存在、`upsert_trainee` 也一直写它，
+但报名表单没有输入口，所以它对每个学员都是 NULL——按班级统计根本做不了。
+
+现在：表单加"班级（选填）" → `TrainingStartRequest.class_name` / `EvaluateRequest.class_name`
+→ `upsert_trainee(class_name=...)` → `GET /api/sessions/trainee/{name}/reports` 回显
+→ 前端报名页与 `.db-verify` 都能看到。
+
+实测：`POST /api/training/start` 带 `class_name="2026 销售 3 班"` →
+DB `sales_trainees` 命中 `(50, '班级字段验证学员', 'CLS-VERIFY-01', '2026 销售 3 班')`，
+查询接口回显 `"class_name": "2026 销售 3 班"`。
+截图：`.screenshots/11_class_field_form.png`。
+
+> 留空时走 `COALESCE`，不会把库里已有的班级冲掉。
+
+### 11.3 浏览器 E2E 进仓库（P2-⑨）
+
+`tests/test_e2e_auto_end_browser.py`：真起 Chromium，走完整链路并断言五件事——
+SSE `done` 带 `auto_end=true`、**没有点过 `restart-btn`**、无错误横幅、
+无非 2xx、无 JS 错误、`.db-verify` 里能看到学员姓名与"报告 1 份"。
+
+默认不跑（`pytest.ini` 的 `addopts` 带 `-m "not e2e"`），显式执行：
+
+    D:\anaconda3\python.exe -m pytest tests/test_e2e_auto_end_browser.py -m e2e -v
+
+实测：`1 passed in 194.89s`（真实 LLM 调用，每轮 5–40s）。
+
+### 11.4 顺带补上的回归洞
+
+`POST /api/training/start` **此前没有任何测试覆盖**——本轮给 `class_name` 加字段时，
+一行 `eval_progress.start(req.session_id)` 被贴进了 `start_training`，
+而 `TrainingStartRequest` 没有 `session_id` 字段，于是这个接口直接 500。
+没有任何测试发现它，因为没有测试打过它。
+
+补 `tests/test_start_class_name_and_progress.py`（5 例）：开演接口 200、
+班级透传、不填班级也不报错、查询接口回显班级、进度接口 idle/阶段流转。
+
+### 11.5 依赖清理（P2-⑦）
+
+`sqlalchemy` 全项目 0 处 import，已从 `requirements.txt` 移除（数据层是 `pymysql`）。
+
+### 11.6 本轮实测汇总
+
+| 项 | 实测值 |
+|---|---|
+| `pytest -q` | **265 passed / 1 deselected**（24 个测试文件） |
+| `pytest -m e2e` | **1 passed in 194.89s** |
+| `npm run build` | `vite v5.4.21 ✓ 22 modules transformed`，`index-BPLcsQ2_.js` 89.93 kB（gzip 36.16 kB） |
+| 班级字段 | 表单 → start → DB → 查询接口 → 前端，全链路通 |
+| 评价进度 | 真实评价中 `writing` → `done`，`ok=true`，耗时 52.42s |

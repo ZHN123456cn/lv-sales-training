@@ -33,7 +33,6 @@ python-multipart>=0.0.9
 
 # --- 数据层（MySQL）---
 pymysql>=1.1.0
-sqlalchemy>=2.0.0
 
 # chromadb 已移除：其 Rust 绑定在本机 Python 3.12 上新建空库即段错误，
 # 知识库改为 MySQL rag_chunks + 内存精确余弦（backend/vector_index.py）。
