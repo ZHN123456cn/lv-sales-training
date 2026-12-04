@@ -132,29 +132,110 @@ def list_scenarios() -> list[dict]:
     ]
 
 
-def build_customer_system_prompt(scenario: Scenario, student_name: str) -> str:
-    """构建客户 Agent 的完整系统提示（身份 + 场景）。"""
+# MySQL customer_profiles 里可以注入 prompt 的增量字段（字段名 -> 中文标签）。
+#
+# 为什么不把整行都灌进去：
+#   * state_transition_rules 故意不注入——状态机（observing / interested /
+#     hesitant / trust / disengaged）已经写在 workspace_customer/IDENTITY.md，
+#     再灌一遍等于给模型两份规则，模型会挑着听，反而更容易跑偏。
+#   * customer_profile_id / scenario_id / is_active / created_at 是主键与
+#     元数据，对扮演顾客没有意义，灌进去只会稀释画像。
+#   * persona_type / name 已被下面的"顾客画像"覆盖。
+PROFILE_PROMPT_FIELDS: tuple[tuple[str, str], ...] = (
+    ("background", "背景"),
+    ("surface_behavior", "表面行为"),
+    ("hidden_needs", "隐藏需求"),
+    ("budget_range", "预算区间"),
+    ("style_preference", "风格偏好"),
+    ("main_concerns", "主要顾虑"),
+    ("objection_triggers", "触发异议的情形"),
+    ("information_release_rules", "信息释放规则"),
+    ("success_conditions", "成交信号"),
+)
+
+
+def build_profile_section(profile: dict | None) -> str:
+    """把 MySQL 里的客户画像压成可注入 prompt 的增量描述。
+
+    画像为空时返回空串——内置场景（`Scenario.customer_profile`）已经够用，
+    不该因为数据库里查不到画像就把顾客变成"没有人设的顾客"。
+    """
+    if not profile:
+        return ""
+    lines: list[str] = []
+    for field, label in PROFILE_PROMPT_FIELDS:
+        value = str(profile.get(field) or "").strip()
+        if value:
+            lines.append(f"- {label}：{value}")
+    if not lines:
+        return ""
+    return "\n".join(lines)
+
+
+def build_customer_system_prompt(
+    scenario: Scenario,
+    student_name: str,
+    profile: dict | None = None,
+) -> str:
+    """构建客户 Agent 的完整系统提示（身份 + 场景 + 数据库画像）。
+
+    profile 来自 MySQL customer_profiles。内置的 `Scenario.customer_profile`
+    是"人设卡"，MySQL 画像是"剧本细则"（隐藏需求、异议触发、信息释放节奏），
+    两者互补：前者决定"我是谁"，后者决定"我怎么演"。
+    """
+    extra = build_profile_section(profile)
+    profile_block = (
+        f"{scenario.customer_profile}\n\n【剧本细则】\n{extra}"
+        if extra
+        else scenario.customer_profile
+    )
     return (
         f"你现在要扮演 LV 门店的一位真实顾客，与销售顾问 {student_name} 对话。\n\n"
         f"【场景设定】{scenario.title}\n"
         f"{scenario.description}\n\n"
-        f"【顾客画像】\n{scenario.customer_profile}\n\n"
+        f"【顾客画像】\n{profile_block}\n\n"
         f"【你的开场行为】\n{scenario.opening_behavior}\n\n"
         "请严格按照以上设定扮演顾客，自然真实地与销售顾问对话。"
         "记住：你是顾客，不是 AI，不要出戏。"
     )
 
 
-def build_scenario_brief(scenario: Scenario) -> str:
+CUSTOMER_OUTPUT_CONTRACT = (
+    "【本轮回复格式】\n"
+    "先说台词，另起一行输出状态标记行。标记行是必填项，六个字段一个都不能少，"
+    "少一个系统就记不到状态：\n"
+    "[state:observing|interested|hesitant|trust|disengaged] "
+    "[action:continue|purchase|leave] "
+    "[emotion:2-6个中文字] [info:没有就写none] "
+    "[objection:没有就写none] [signal:没有就写none]\n"
+    "例：[state:trust] [action:purchase] [emotion:满意] [info:通勤用] "
+    "[objection:none] [signal:明确要求打包]"
+)
+
+
+def build_scenario_brief(scenario: Scenario, profile: dict | None = None) -> str:
     """场景正文：每轮注入 system prompt 的 `<scenario>` 段内容。
 
     只含"这一场是谁、预算多少、知识水平如何"这类**稳定事实**；
     不含「开场行为」——那句话只在第 1 轮有意义，每轮都注入会让顾客反复打招呼。
+
+    末尾钉一条输出格式契约：IDENTITY.md 里那份完整格式说明被埋在 7.8KB
+    提示词的中段，后面还跟着 `<scenario>`、Skill rules、Memory rules。实测有
+    整场 6 轮全部漏掉状态标记行（turns 的 state/emotion/objection/signal
+    全为 NULL），状态链直接断掉。在离生成最近的位置再钉一次，成本是一段
+    200 字的文本，收益是状态字段不再随机丢。
     """
+    extra = build_profile_section(profile)
+    profile_block = (
+        f"{scenario.customer_profile}\n\n【剧本细则】\n{extra}"
+        if extra
+        else scenario.customer_profile
+    )
     return (
         f"【场景】{scenario.title}\n"
         f"{scenario.description}\n\n"
-        f"【顾客画像】\n{scenario.customer_profile}"
+        f"【顾客画像】\n{profile_block}\n\n"
+        f"{CUSTOMER_OUTPUT_CONTRACT}"
     )
 
 

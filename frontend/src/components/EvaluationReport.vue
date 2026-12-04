@@ -17,6 +17,9 @@ const props = defineProps({
   // 后端 report_parser.parse_report() 的结果。null = 没解析出来或接口没回传，
   // 与"解析出来但是空"要区分开，所以不默认成 {}。
   reportStructured: { type: Object, default: null },
+  // true = 这一场此前已经评过，本次返回的是同一份报告（后端未重复跑模型、
+  // 未重复入库）。用户重复点"结束演练"时会走到这里。
+  reused: { type: Boolean, default: false },
 })
 
 const emit = defineEmits(['restart', 'back'])
@@ -80,6 +83,10 @@ const weaknessTitles = computed(() => {
       </div>
 
       <div v-else class="evaluation-content">
+        <div v-if="reused" class="reused-note">
+          ℹ️ 本场演练此前已生成过报告，这里显示的是同一份报告（未重复生成、未重复入库）。
+        </div>
+
         <!-- 五维分数：结构化数据，不再让人从正文里自己找 -->
         <div v-if="dimensionBars.length" class="dim-panel">
           <div class="dim-head">
@@ -232,6 +239,18 @@ const weaknessTitles = computed(() => {
 .db-verify {
   margin-top: 12px;
   padding: 10px 14px;
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: left;
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  border-left: 3px solid var(--accent, #b8956a);
+  border-radius: var(--radius-sm);
+}
+
+.reused-note {
+  margin-bottom: 12px;
+  padding: 8px 12px;
   font-size: 13px;
   line-height: 1.6;
   text-align: left;

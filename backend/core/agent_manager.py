@@ -155,7 +155,23 @@ class AgentManager:
             ensure_agent_workspace(scope)
         cfg.agent_scope = scope
         cfg.identity_text = read_identity(scope)
+        # 教练评价要生成一整篇长报告。沿用对话的 60s read timeout 会把
+        # 每次尝试都砍断——非流式调用是一次性读完整 body，生成 200 秒的
+        # 报告在 60s 处被判超时，SDK 再重试，实测一次评价跑了 4 次尝试、
+        # 229 秒。评价有自己的超时口径。
+        if cfg.llm.evaluation_timeout > 0:
+            cfg.llm.timeout = cfg.llm.evaluation_timeout
         return cfg
+
+    def build_coach_llm(self, config: AgentConfig) -> LLMClient:
+        """按教练配置新建一个独立的 LLMClient。
+
+        为什么要独立实例：共享的那个 client 是按对话场景的超时建的
+        （llm.timeout=60），而教练评价需要更宽的单次读超时。LLMClient
+        在构造时就把 timeout 固化进 http client，事后改配置不生效，
+        所以只能另建一个。调用方负责 close()。
+        """
+        return LLMClient(config.llm)
 
     def register_scenario_prompt(self, scenario_id: str, text: str) -> None:
         """登记场景正文，供 ContextManager 每轮拼 `<scenario>` 段。

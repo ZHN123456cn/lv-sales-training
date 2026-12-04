@@ -88,6 +88,10 @@ class _FakeManager:
     def build_isolated_coach_config(self):
         return {}
 
+    def build_coach_llm(self, _config):
+        """教练评价现在用独立的 LLMClient（超时段落独立），替身只要能给个能关的壳。"""
+        return _FakeCoachLLM()
+
     llm = None
     skill_registry = None
 
@@ -96,6 +100,14 @@ class _FakeManager:
 
     def release_session(self, _session_id: str) -> None:
         pass
+
+
+class _FakeCoachLLM:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
 
 
 class _FakeCursor:

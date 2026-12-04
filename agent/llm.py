@@ -43,6 +43,21 @@ class LLMClient:
         """是否成功注入了自定义 transport（False 时长输出可能因 br 解码失败而断）。"""
         return self._http_client is not None
 
+    def close(self) -> None:
+        """关闭底层 http client。
+
+        LLMClient 现在可以被按需创建（教练评价用独立超时的那份），
+        不关的话连接池会跟着对象一起滞留到 GC。
+        """
+        client = self._http_client
+        self._http_client = None
+        if client is None:
+            return
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001 - 关闭失败不该影响主流程
+            pass
+
     # ------------------------------------------------------------------
     # 公开接口
     # ------------------------------------------------------------------

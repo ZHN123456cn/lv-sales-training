@@ -1,7 +1,7 @@
 # 技术栈清单（LV 门店销售培训系统）
 
 > 事实来源：当前仓库代码 + 运行时数据库，非设计稿。行数、数字均为实测。
-> 生成时间：2026-12-04 · 对应提交 `23d8aac`
+> 生成时间：2026-12-04（端到端验收后修订）· 基线提交 `23d8aac` + 本轮修复
 
 ## 一、这个系统是什么
 
@@ -13,11 +13,14 @@
                                           分数与原文入库 → 下次看哪一维在涨
 ```
 
+演练的结束有两条路：**学生手动点「结束演练」**，或者**顾客成交后系统自动结束**
+（后端判定 + 后端写库，详见 9.7）。两条路最终都汇到同一份教练报告。
+
 三个价值：**可重复**（同一场景练多少遍都行）、**可量化**（五维分数而非"感觉还行"）、
 **可追溯**（报告里每句示范话术对应哪条知识库切片）。
 
-代码规模：`agent/` 20 文件 5701 行 · `backend/` 32 文件 4702 行 ·
-`frontend/src` 11 文件 2102 行 · `tests/` 20 文件 3650 行。
+代码规模：`agent/` 20 文件 5727 行 · `backend/` 35 文件 5644 行 ·
+`frontend/src` 11 文件 2130 行 · `tests/` 24 文件 4217 行。
 
 ---
 
@@ -26,16 +29,16 @@
 | 层 | 技术 | 怎么用的 | 解决什么问题 |
 |---|---|---|---|
 | 前端 | Vue 3（Composition API）+ Vite 5 | 7 个单文件组件：学员信息 → 选场景 → 对话 → 评价报告 | 把只能跑 CLI 的演练变成学生能直接用的网页 |
-| 前端通信 | fetch + ReadableStream 手写 SSE | `sse.js` 自行解析 `text/event-stream`，因为 EventSource 只支持 GET 而聊天要 POST | 客户回复逐字显示，等待 30–60s 不白屏；带 130s 空闲 / 300s 总时长兜底 |
-| 接口层 | FastAPI + uvicorn + Pydantic 2 | 六组路由：`chat` / `training` / `sessions` / `agents` / `knowledge` / `tools` | HTTP 服务；`run_in_threadpool` 把阻塞的模型调用移出事件循环，评估期间其他接口不假死 |
-| 并发保护 | 409 防重 + 单实例文件锁 | `try_acquire_session()` 同一场演练只能评一次；`single_instance.py` 锁区放 1024 字节偏移 | 防重复点击写出两份分数不同的报告；防两个后端进程抢同一个库 |
+| 前端通信 | fetch + ReadableStream 手写 SSE | `sse.js` 自行解析 `text/event-stream`，因为 EventSource 只支持 GET 而聊天要 POST | 客户回复逐字显示；带 130s 空闲 / 300s 总时长兜底；后端每 15s 发一条 `: keepalive` 注释保活 |
+| 接口层 | FastAPI + uvicorn + Pydantic 2 | 六组路由：`chat` / `training` / `sessions` / `agents` / `knowledge` / `tools` | HTTP 服务；`run_in_executor` 把阻塞的模型调用移出事件循环，评估期间其他接口不假死（实测延迟 max 40ms） |
+| 并发保护 | 409 防重 + **已有报告复用** + 单实例文件锁 | `try_acquire_session()` 挡并发；已有报告时直接复用（`reused:true`）不重跑模型；`single_instance.py` 锁区放 1024 字节偏移 | 防重复点击写出两份分数不同的报告；防两个后端进程抢同一个库 |
 | Agent 引擎 | **自研 ReAct**（不依赖框架） | `loop.py` 387 行循环（最多 20 轮）/ `context.py` 拼 system prompt / `tools.py` 543 行 11 个工具 / `skills.py` / `memory.py` 1092 行 / `session.py` | 客户 Agent 与教练 Agent 各自独立人设、记忆、工具白名单，互不污染 |
 | 多 Agent | 三个 workspace + 配置副本 | `main` / `coach` / `customer`，各自 `IDENTITY.md` + `memory.sqlite3` + `skills/` | 同进程跑两种角色；教练评价用配置副本而非 switch，避免并发请求拿到错身份 |
-| 模型接入 | openai SDK → DeepSeek | `base_url=https://api.deepseek.com/v1`，`timeout 60`、`max_retries 3`、流式输出 | 国内可用；OpenAI 兼容意味着换供应商只改配置 |
+| 模型接入 | openai SDK → DeepSeek | `base_url=https://api.deepseek.com/v1`，对话 `timeout 60` / 教练 `evaluation_timeout 240` / 总闸门 `deadline 300` / `max_retries 1` | 国内可用；OpenAI 兼容意味着换供应商只改配置 |
 | 知识检索 | 哈希向量 + 内存精确余弦 + 多路召回 | 见第四节 | 教练点评必须有品牌依据，不能是模型编的 |
 | 持久化 | MySQL 8.0 七张表 + `.sessions` JSON 双写 | `sessions.agent_session_id` 桥接两边 | JSON 给 agent 运行时读；MySQL 给业务查——成长曲线一条 SQL |
 | 报告结构化 | `report_parser.py` 290 行 | 兼容三代报告写法，解析五维分 / 亮点 / 待改进 / 引用原句 / 示范话术 / 总结 | 报告措辞每次都不一样，统计不能押在模型的语气上 |
-| 工程 | pytest | 20 个测试文件，240 passed；含真实路由 + 假 AgentLoop 的端到端断言 | 防"改 A 坏 B"，也防测试只断言字符串存在 |
+| 工程 | pytest | 23 个测试文件，260 passed；含真实路由 + 假 AgentLoop 的端到端断言 | 防"改 A 坏 B"，也防测试只断言字符串存在 |
 
 ---
 
@@ -78,13 +81,22 @@
 
 | 表 | 行数 | 作用 |
 |---|---|---|
-| `sales_trainees` | 22 | 学员（姓名 + 学号，`student_id` 独立列） |
+| `sales_trainees` | 36 | 学员（姓名 + 学号，`student_id` 独立列） |
 | `scenarios` | 9 | 5 个内置场景 + 同步来的场景 + `unknown` 哨兵 |
-| `customer_profiles` | 3 | 场景绑定的客户人设 |
-| `sessions` | 36 | 一场演练；`agent_session_id` 桥接 JSON 会话 |
-| `turns` | 123 | 逐轮对话 |
-| `coach_reports` | 15 | 报告正文 + 总分 + 五维分 + 四段结构化列 + `citations` |
+| `customer_profiles` | 11 | 剧本细则：5 条生效（对应 5 个内置场景）+ 3 条历史画像（inactive）+ 1 条 `legacy_unknown` 哨兵（inactive）+ 2 条废弃画像（inactive） |
+| `sessions` | 59 | 一场演练；`agent_session_id` 桥接 JSON 会话；`customer_profile_id` 外键零孤儿 |
+| `turns` | 201 | 逐轮对话；6 个标签列统一用 NULL 表示"模型没说" |
+| `coach_reports` | 29 | 报告正文 + 总分 + 五维分 + 四段结构化列 + `citations` |
 | `rag_chunks` | 56 | 知识切片 + float32 向量 |
+
+> 行数快照时间：2026-12-04 15:32（Asia/Shanghai）。
+> `sessions.status` 分布：`completed 34 / aborted 25 / active 0`。
+> 那 9 条历史 `active`（12:43–13:54 产生于"自动结束"修复**之前**）已用
+> `backend/scripts/reap_stale_sessions.py --minutes 80 --apply` 回收为 `aborted`，
+> 现在 active 归零。修复后由后端收口，同类会话不会再新增。
+> 滞留回收阈值是 6 小时（`SESSION_STALE_MINUTES`，默认 360），刻意保守：
+> provider 抖动时单轮对话可能到 150s，不能按"几十分钟"判死。
+> 手动回收：`D:\anaconda3\python.exe backend\scripts\reap_stale_sessions.py`。
 
 设计取舍：`coach_reports` 同时存 markdown 原文与结构化列。只存原文，统计要重新解析、
 而措辞不稳定；只存结构化，原文丢了没法核对。`citations` 存本次注入的切片清单，
@@ -138,10 +150,202 @@ python -m backend.scripts.eval_retrieval
 
 ## 八、已知限制
 
-1. **评估慢且脆**：`timeout 60 × (max_retries 3 + 1) = 240s`，provider 抖动时整条 `/evaluate` 返回 500，
-   已生成的内容一起丢。修法（`max_retries` 3→1、超时返回部分内容）尚未实施。
+1. **评估慢**：provider 抖动时一次评价实测跑过 39s / 73.6s / 229s。根因是 openai SDK 的
+   非流式调用一次性读完整 body，httpx 的 read timeout 会把整次生成砍断并触发重试
+   （`max_retries 3` 意味着最多 4 次尝试，229s = 3 次超时 + 1 次成功）。
+   本轮已做三件事：`max_retries` 3→1；新增总时长闸门 `deadline 300`（超 504 且**不写库**）；
+   教练改用独立的 LLMClient（`evaluation_timeout 240`，不再被对话场景的 60s 误伤）。
+   残留问题：闸门 300s < 前端 420s 是有意的，但一次评价**仍可能跑满 300s**，
+   用户体感是"卡了三分钟"，尚未做进度条。
 2. **Embedding 不是语义模型**：字符 n-gram 哈希只对字面重合敏感，同义改写检索不到。
    换真 embedding 必须重标 `MIN_SCORE`，旧基线作废。
 3. **未做混合召回**：MySQL 全文/ngram + RRF 融合尚未接入。
 4. **无鉴权**：接口裸奔，仅绑定 127.0.0.1，适合内网/演示，不适合公网。
 5. **`sqlalchemy` 死依赖**未清理。
+6. **状态标签仍会随机丢**：提示词加固后实测 6/6 轮合规，但根因是模型遵从性，
+   不是代码——没有硬约束。`turns` 里 NULL 仍然存在（含义是"模型没说"），
+   统计合规率时不能把 NULL 当成 observing。
+7. **滞留会话仍有历史欠账**：库里此前积压的 9 场 `active` 需要手动跑
+   `backend/scripts/reap_stale_sessions.py` 回收；新会话因为自动结束已经
+   不会再积压（成交即收口，超轮也收口）。
+   —— 2026-12-04 15:31 已用 `--minutes 80 --apply` 回收完毕，`active` 归零。
+8. **`class_name` 没有输入口**：DB 列在、`upsert_trainee` 也写了，但前端报名表单
+   只采集姓名 + 学号，`class_name` 永远传空 —— 全库 36 条里 34 条为 NULL
+   （另 2 条是历史迁移灌的）。想按班级统计得先把字段补进表单。
+
+---
+
+## 九、2026-12-04 端到端验收后修订清单
+
+### 9.1 接口超时阶梯（前后端必须自上而下递减）
+
+| 层 | 配置 | 值 | 位置 |
+|---|---|---|---|
+| 前端 | `/api/training/evaluate` AbortController | 420s | `frontend/src/api/index.js` |
+| 前端 | 单轮对话总时长 | 300s | `frontend/src/api/sse.js` |
+| 后端 | 评价总闸门 | 300s | `config.yaml` → `llm.deadline` |
+| 后端 | 教练单次读超时 | 240s | `config.yaml` → `llm.evaluation_timeout` |
+| 后端 | 对话单次读超时 | 60s | `config.yaml` → `llm.timeout` |
+| 后端 | 单轮对话总上限 | 240s | `backend/routers/chat.py` → `CHAT_MAX_SECONDS` |
+
+> 后端闸门（300s）必须小于前端超时（420s），否则前端先放弃、后端还在跑并写库——
+> 那正是"同一场演练出两份报告"的另一个来源。
+
+### 9.2 SSE 保活
+
+后端的"流式"是**假流式**：`LLMClient` 会先把整个响应读完再逐 chunk 回放，
+所以从"点下发送"到"第一个 token"之间链路上一个字节都没有。provider 抖动时
+实测单轮对话要 82s 甚至 153s，而前端空闲看门狗是 130s——一次正常的慢回答
+会被判成"服务端无响应"。
+
+修法：`backend/routers/chat.py` 在事件队列空转超过 15s 时发一条 SSE 注释
+（`: keepalive`），前端解析器与浏览器都会忽略注释但保持链路存活。
+
+### 9.3 评价只跑一次（两层防护）
+
+| 层 | 机制 | 挡住的场景 |
+|---|---|---|
+| 路由 | `try_acquire_session()` → 409 | 并发点两次"结束演练" |
+| 存储 | 已有 `coach_reports` → 直接复用（`reused:true`） | 顺序点两次"结束演练"（409 挡不住） |
+
+复用时返回的原报告字段与首次生成**完全一致**（`_report_row_to_payload()`），
+前端据此展示 `.reused-note` 提示条，而不是假装刚生成。
+
+### 9.4 `customer_profiles` 的真实用途
+
+这张表不是"场景的另一个副本"，而是**剧本细则**：隐藏需求、异议触发条件、
+信息释放节奏、状态迁移规则。`backend/training_scenarios.py` 的
+`build_profile_section()` 把它们拼成 prompt 里的「剧本细则」段注入，
+与内置人设卡（`IDENTITY.md` 那一层）分工不同。
+
+画像 ID 刻意**不等于** `scenario_id`（`profile_first_time` vs `first_time`）——
+此前 `sessions.customer_profile_id` 存的就是场景 ID，等于"画像 ID 冒充场景 ID"，
+导致 30/36 条孤儿外键且无人察觉。
+
+### 9.5 数据一致性约定
+
+`turns` 表里"模型没说"只有一种含义：**NULL**。早期同一列并存 `''` 与 `NULL`
+两种写法，统计缺失率时被算成两拨人。现在写入侧（`backend/database.py` 的
+`save_turn()`）与历史数据都统一为 NULL。
+
+> 教训：批量回填脚本的 `WHERE` 与 `SET` 必须**逐列对齐**。
+> `SET a=NULL,b=NULL WHERE a='' OR b=''` 会把命中行的所有列一起抹掉——
+> 2026-12-04 实测一次执行抹掉 110 行真实模型输出，靠 MySQL binlog 的
+> before-image 才全部捞回。正确写法是逐列 `CASE WHEN col='' THEN NULL ELSE col END`，
+> 见 `backend/scripts/backfill_turn_null_semantics.py` 与
+> `tests/test_backfill_turn_null_semantics.py`。
+
+### 9.6 本轮实测记录（2026-12-04 13:13–13:25）
+
+| 项 | 实测值 |
+|---|---|
+| `GET /api/health` | 200，`mysql:ok`，知识库 56 条 |
+| `POST /api/knowledge/search`（query=太贵了） | 200，Top1 = `05 价值塑造与异议处理 > 5.1 处理"太贵了"`，distance 0.8192 |
+| 第二实例启动 | exit code 3，提示 `pid=23660`（原先是 `pid=pid=23660`） |
+| `POST /api/training/start` | 200，3.36s，返回 `customer_profile_id=profile_first_time` |
+| 单轮 SSE 对话 | 200，2.1–8.2s（provider 抖动时实测过 82s / 153s） |
+| SSE 保活（真实 HTTP 抓包） | 保活间隔临时调至 3s 后，`: keepalive` 注释在 **3.1s / 6.1s** 真实抵达客户端，token 于 9.2s 才出现 |
+| `POST /api/training/evaluate`（首次） | 200，**73.6s**，`reused=false`，`coach_reports` 19 → 20 |
+| 评价期间并发 `GET /api/training/scenarios` | 144 次采样全 200，延迟 min 0.001s / max 0.040s / avg 0.011s |
+| `POST /api/training/evaluate`（第二次） | 200，**0.13s**，`reused=true`，`db_report_id` 不变，`coach_reports` 行数 **+0** |
+| 浏览器全流程（首页→学员→场景→对话→报告） | 评价+渲染 41.5s；`.dim-row`=5；`.db-verify` 存在并回读成功；**网络非 2xx = 0，页面 JS 错误 = 0** |
+| 浏览器内二次评价 | 0.3s，`.reused-note` 正常显示"未重复生成、未重复入库" |
+| 服务重启后续聊 | 200，14.7s；`customer_profile_id` 绑定保留，11 轮状态链连续（hesitant→interested） |
+| `pytest -q` | **256 passed / 0 failed**（20 → 22 个测试文件） |
+
+截图见 `.screenshots/01_home.png` … `07_report_reused.png`，
+机器可读日志见 `.screenshots/browser_report.txt`。
+
+---
+
+## 十、自动结束会话（2026-12-04 补齐）
+
+### 10.1 这条链路长什么样
+
+演练的结束**不等于**"顾客成交"。系统里有三条收口路径：
+
+| 路径 | 触发者 | 写 `sessions.status` | 出报告 |
+|---|---|---|---|
+| 手动结束 | 学生点「结束演练」 | `/api/training/evaluate` 里的 `db.end_session()` | 是 |
+| **自动结束（成交）** | 顾客输出 `[action:purchase]` / `[action:leave]` 或成交话术 | **后端在 `/api/chat/stream` 里直接写** | 是（前端收到信号后去调 evaluate） |
+| **自动结束（超轮）** | 本场轮数用满（`TRAINING_MAX_TURNS`，默认 20） | 同上 | 是 |
+
+顾客侧协议在 `workspace_customer/IDENTITY.md:31-34`：顾客决定购买时写
+`[action:purchase]`，系统检测到就自动结束演练并触发教练评价。
+
+### 10.2 判定在模型侧，收口必须在后端
+
+`backend/routers/chat.py` 在一轮对话结束后按优先级判定：
+
+1. `tags["action"]` 是 `purchase` / `leave` → `end_reason = purchase|leave`；
+2. 否则文本命中 `_PURCHASE_SIGNALS`（"帮我包起来"…）→ `end_reason = signal`；
+3. 否则本场轮数 ≥ `AUTO_END_MAX_TURNS` → `end_reason = max_turns`。
+
+判定成立后，**后端自己**执行 `db.end_session(db_sid)`（`sessions.status='completed'`、
+`ended_at=NOW()`），并在 SSE 的 `done` 事件里下发：
+
+```json
+{"session_id": "...", "purchase_detected": true, "auto_end": true,
+ "end_reason": "purchase", "customer_state": "trust"}
+```
+
+> 为什么必须由后端收口：此前写 `sessions.status='completed'` 的**只有**
+> `/api/training/evaluate` 一处，等于"自动结束"完全依赖前端那个
+> `setTimeout(1200)` 去调 evaluate。页面一关、用户一走、网络一抖，
+> 会话就永远停在 `active`——实测库里 active 积了 9 场，最老 25 小时。
+> 现在前端只是"顺便把报告刷出来"，不再承担会话生命周期的责任。
+
+### 10.3 前端的两道保护
+
+| 位置 | 机制 | 挡住什么 |
+|---|---|---|
+| `App.vue` `triggerAutoEnd()` | `pendingAutoEnd` 记意图 + `watch(isStreaming)` 补触发 | `endPractice()` 开头有 `isStreaming` 早退保护（不能一边流式一边评估）；以前 `setTimeout(1200)` 撞上它就直接 return，自动结束被**静默吞掉** |
+| `App.vue` `runEvaluation()` | `evaluationLoading` 重入保护 | `watch` 与定时器可能各触发一次 → 并发 evaluate → 后端 409，用户看到"正在评估中"的错误横幅 |
+
+自动结束触发时前端会显示 `.auto-end-banner`（"顾客已成交，演练自动结束…"），
+让"结束"这件事在界面上看得见，而不是静悄悄地跳页。
+
+### 10.4 顾客状态标签的合规率
+
+`turns` 的 `state_after` / `emotion` / `objection` / `sales_signal` 来自顾客台词
+末尾那行 `[state:…] [action:…] …`。这条契约写在 `IDENTITY.md` 里，但被埋在
+7.8KB 提示词的中段（后面还跟着 `<scenario>`、Skill rules、Memory rules），
+模型会**整场漏掉**：实测有一场 6 轮全部没有标签行，`state_after`/`emotion`/
+`objection`/`sales_signal` 全为 NULL，状态链直接断掉。
+
+修法不是补数据（NULL 的含义就是"模型没说"，补值会把缺失率算错），
+而是在 `build_scenario_brief()` 的末尾钉一条精简的输出契约
+（`CUSTOMER_OUTPUT_CONTRACT`）——每轮注入、且位于离生成最近的位置。
+实测同场景 6/6 轮全部带标签。
+
+### 10.5 实测记录（2026-12-04 15:07–15:30）
+
+| 项 | 实测值 |
+|---|---|
+| 后端自行收口（**未调用任何 evaluate**） | 顾客第 6 轮成交 → `auto_end=true, end_reason=purchase`；`sessions.status=completed`、`ended_at=2026-12-04 15:08:21`；此时 `coach_reports` 仍为 25（未新增） |
+| **API 级精确计时（会话 #59 / `20261204-152941-924acf`）** | 第 3 轮成交，`done` 事件于 **15:29:51** 到达；**同一时刻** DB 里 `sessions.status=completed, ended_at=15:29:51`，而 `coach_reports` 仍是 28 —— 证明写库是后端干的，与 evaluate 无关 |
+| 评价耗时（同一场） | `POST /api/training/evaluate` → HTTP 200，**42.76s**；`coach_reports` 28 → 29，新增 `report_id=30, total_score=10.0, markdown 8580 字` |
+| 评价幂等（同一场重复调） | HTTP 200，**0.128s**，`reused=true`，`coach_reports` 仍是 29，不新增行 |
+| 浏览器自动结束（**全程未点任何结束按钮**） | SSE `done` 原文 `{"purchase_detected": true, "auto_end": true, "end_reason": "purchase", "customer_state": "trust"}`；`.evaluation-card` 自动出现；点击记录里只有 1 次「开始培训」+ 1 次「下一步」+ 1 次场景卡 + 6 次发送，**点到 `restart-btn` = False** |
+| 浏览器自动结束（第二轮独立复现，会话 #58 / `20261204-152330-cd18f0`） | 新学员「自动结束终验学员C / ACC-AUTO-FINAL-03」；`.db-verify` 回读「会话 #58 · 对话 5 轮 · 报告 1 份 · 最新总分 15」；`report_id=29, total_score=15.0`；`.error-banner`=0、`.auto-end-banner`=1、非 2xx=0、JS 错误=0、点到 `restart-btn`=False |
+| 自动结束后的报告 | 会话 **#57** / `20261204-151440-7dfaa3`；`.dim-row`=5，`.db-verify` 回读「会话 #57 · 自动结束浏览器学员B（ACC-AUTO-BROWSER-02）· 对话 6 轮 · 报告 1 份 · 最新总分 17」 |
+| 报告落库 | `report_id=28, session_id=57, total_score=17.0, report_type=latest_with_growth, created_at=15:16:43`，markdown 正文 3042 字 |
+| 前端健康度 | 浏览器全程 **非 2xx 响应 = 0**、JS 错误 = 0、`.error-banner` = 0、`.auto-end-banner` = 1 |
+| 状态标签合规率 | 会话 #57 **6/6 轮带 `state_after`**（修复前同场景 0/6）；状态链 hesitant→interested→hesitant→interested→hesitant→trust |
+| 全库标签合规率 | `state_before` 70.5% / `state_after` 74.6% / `emotion` 73.6% / `objection` 36.8% / `sales_signal` 66.8%（含修复前的历史场次；`objection` 低是语义原因——多数轮次顾客没提出异议） |
+| 外键完整性 | `turns→sessions` 孤儿 0、`coach_reports→sessions` 孤儿 0、`sessions→trainees` 孤儿 0、`coach_reports→trainees` 孤儿 0 |
+| `pytest -q` | **260 passed / 0 failed**（pytest 9.2.0 / Python 3.12.4；`tests/` 下 23 个测试文件，新增 `tests/test_chat_auto_end.py` 4 例） |
+| 前端构建 | `npm run build` → `vite v5.4.21 ✓ 22 modules transformed`，产物 `index-BVJGEIjD.js` 87.99 kB（gzip 35.52 kB） |
+
+截图见 `.screenshots/09_autoend2_turn1..6.png`（逐轮，含成交轮）与
+`.screenshots/09_auto_end_report.png`（自动生成的评价报告），
+机器可读日志见 `.screenshots/browser_auto_end2.txt`。
+
+第二轮独立复现的截图见 `.screenshots/10_autoend3_turn1..5.png` 与
+`.screenshots/10_auto_end_report.png`，日志见 `.screenshots/browser_auto_end3.txt`。
+
+> 注：浏览器取证脚本里 `wait_for_function(...)` 误把 `|| !!document.querySelector('.evaluation-card')`
+> 当成了第二个位置参数（那是 `arg`，不是表达式的一部分），所以脚本会空等 300s 才走下一步。
+> 这是**脚本 artifact，不是产品缺陷**——同一次运行里 DB 的 `ended_at` / `created_at`
+> 已经证明评价在 42.76s 内返回并落库。正确写法：
+> `page.wait_for_function("() => document.querySelectorAll('.message').length >= N || !!document.querySelector('.evaluation-card')")`。

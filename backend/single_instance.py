@@ -79,11 +79,18 @@ def release() -> None:
 
 
 def holder_pid(lock_path: Path) -> str:
-    """读取锁文件里记录的 PID，仅用于报错提示。"""
+    """读取锁文件里记录的 PID，仅用于报错提示。
+
+    只返回数字部分：锁文件里存的是 "pid=1234"，而调用方拼的提示语里
+    已经带了 "pid=" 前缀，直接返回整行会显示成 "pid=pid=1234"。
+    """
     try:
         text = lock_path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return "unknown"
     # 只取文件头那一行 pid=xxx，后面是留给锁区的填充数据
     first = text.splitlines()[0].strip() if text.strip() else ""
-    return first or "unknown"
+    if not first:
+        return "unknown"
+    _, _, value = first.partition("=")
+    return value.strip() or "unknown"

@@ -41,6 +41,17 @@ class LLMConfig:
     timeout: int = 60
     max_retries: int = 3
     streaming: bool = True
+    # 单次 LLM 调用的**总时长**上限（秒），0 表示不限制。
+    #
+    # 为什么需要它：httpx 的 read timeout 是"每次读"的空闲超时，不是一次
+    # 请求的总时长。非流式调用（教练评价走的就是这条）会把整个响应体
+    # 当作一次读来读，生成 200 秒的报告会在 timeout 处被砍断，然后 SDK
+    # 重试——实测一次评价跑了 4 次尝试、耗时 229s。上面两个数字都拦不住
+    # "慢但最终成功"的情况，只有总时长上限能让接口行为可预期。
+    deadline: int = 0
+    # 教练评价专用的单次读超时（秒）。教练要生成一整篇长报告，
+    # 沿用对话用的 60s 会把每次尝试都砍掉；给它单独放宽。
+    evaluation_timeout: int = 0
 
 
 @dataclass

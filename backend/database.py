@@ -120,6 +120,32 @@ def list_customer_profiles(scenario_id: str | None = None) -> list[dict]:
             return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
+def get_customer_profile(scenario_id: str) -> dict | None:
+    """按场景取当前生效的客户画像，取不到返回 None。
+
+    为什么要专门一个"取不到就返回 None"的函数：
+        画像表里曾经有 3 条人设，绑的是 first_visit_needs / gift_recommendation /
+        price_objection_value 这三个**历史**场景 ID，而生产用的 5 个内置场景
+        ID（first_time 等）一条画像都没有。于是 list_customer_profiles() 对内置
+        场景永远返回空列表，路由只好回退成 scenario.id 伪造一个"画像 ID"。
+        这里保持"取不到就是 None"，让调用方能明确区分"没有画像"和"画像为空"，
+        而不是悄悄编一个假的出来。
+    """
+    if not scenario_id:
+        return None
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT * FROM customer_profiles "
+                "WHERE is_active = 1 AND scenario_id = %s "
+                "ORDER BY customer_profile_id LIMIT 1",
+                (scenario_id,),
+            )
+            row = cur.fetchone()
+            cols = [d[0] for d in cur.description]
+    return dict(zip(cols, row)) if row else None
+
+
 # ---------------------------------------------------------------------------
 # 会话 / 对话轮次
 # ---------------------------------------------------------------------------
@@ -166,7 +192,17 @@ def save_turn(
     objection: str = "",
     sales_signal: str = "",
 ) -> None:
-    """保存一轮对话（幂等：同 session+turn_index 覆盖）。"""
+    """保存一轮对话（幂等：同 session+turn_index 覆盖）。
+
+    空串统一落成 NULL：
+        此前 state_before 写 NULL、objection 却写 ''，同一列语义两种表示，
+        统计"标签缺失率"时 `objection=''` 和 `objection IS NULL` 得算成两拨人。
+        "模型没说"只有一种含义，就该只有一种存储形式。
+    """
+    def _none_if_empty(value: str | None) -> str | None:
+        text = "" if value is None else str(value).strip()
+        return text or None
+
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -188,8 +224,9 @@ def save_turn(
                 """,
                 (
                     session_id, turn_index, sales_message, customer_message,
-                    state_before, state_after, emotion, revealed_info, objection,
-                    sales_signal,
+                    _none_if_empty(state_before), _none_if_empty(state_after),
+                    _none_if_empty(emotion), _none_if_empty(revealed_info),
+                    _none_if_empty(objection), _none_if_empty(sales_signal),
                 ),
             )
 
@@ -201,6 +238,34 @@ def end_session(session_id: int, status: str = "completed") -> None:
                 "UPDATE sessions SET status = %s, ended_at = NOW() WHERE session_id = %s",
                 (status, session_id),
             )
+
+
+def expire_stale_sessions(max_age_minutes: int = 360) -> int:
+    """把超时仍未收尾的 active 会话标为 aborted，返回收尾条数。
+
+    为什么需要：
+        页面关掉、浏览器崩溃、用户点完开场就走了——sessions 就永远停在 active。
+        实测库里 active 积了 11 场，最老的已经 25 小时。列表里学员分不清
+        "我到底练完没有"，统计也失真。
+
+    阈值为什么是小时级而不是分钟级：
+        一场演练本来就该在几分钟内结束，但 provider 抖动时单轮对话能到 150s，
+        整套下来可能十几分钟。阈值太短会把正在进行的演练误杀。
+    """
+    if max_age_minutes <= 0:
+        return 0
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE sessions
+                SET status = 'aborted', ended_at = NOW()
+                WHERE status = 'active'
+                  AND started_at < NOW() - INTERVAL %s MINUTE
+                """,
+                (max_age_minutes,),
+            )
+            return int(cur.rowcount)
 
 
 def link_agent_session(db_session_id: int, agent_session_id: str) -> None:

@@ -9,7 +9,7 @@
  *   - practicing 阶段使用 customer Agent 模拟客户
  *   - 结束演练时切换到 coach Agent 生成评价
  */
-import { ref, reactive, onMounted, onUnmounted, nextTick, computed } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, nextTick, computed, watch } from 'vue'
 import StudentInfoForm from './components/StudentInfoForm.vue'
 import ScenarioPicker from './components/ScenarioPicker.vue'
 import DemoHome from './components/DemoHome.vue'
@@ -47,9 +47,25 @@ const dbVerify = ref(null)
 // 由后端 report_parser 从 markdown 里解出来，这里只负责展示，不自己再解析一遍：
 // 两处解析必然出现两种口径，学员看到的分数和库里存的分数就会对不上。
 const reportStructured = ref(null)
+// true = 这一场此前已经评过，本次返回的是同一份报告。
+// 后端不再重复跑模型、也不再写第二份报告，这里如实告诉用户。
+const reportReused = ref(false)
 
 // ----- 错误 -----
 const error = ref(null)
+
+// ----- 自动结束会话 -----
+// 后端在 done 事件里下发 auto_end，并自己把 sessions 写 completed；
+// 前端只负责把教练报告刷出来。
+//
+// 为什么要 pendingAutoEnd：endPractice() 开头有 isStreaming 早退保护
+// （不能一边流式输出一边发起评估）。以前 setTimeout(1200) 撞上这个保护
+// 就直接 return，自动结束被静默吞掉——会话不结束、用户也看不见任何提示。
+// 现在把"要结束"记成意图，等流真正停下来再执行。
+const autoEndNotice = ref('')
+const pendingAutoEnd = ref(false)
+let autoEndTimer = null
+let autoEndRunning = false
 
 // ----- 初始化 -----
 onMounted(async () => {
@@ -195,11 +211,9 @@ async function sendMessage(text) {
       }
       // 成交判定由后端在完整文本上完成（含 [[END_TRAINING]] 标记与购买话术兜底），
       // 前端只消费结果，不再逐 token 检测（避免跨 token 切断）。
-      if (data.purchase_detected) {
-        // 延迟一点让用户读完客户的成交话，再进入教练评价
-        setTimeout(() => {
-          endPractice()
-        }, 1200)
+      // auto_end 覆盖两类：顾客成交（purchase/leave/signal）与超轮收口（max_turns）。
+      if (data.auto_end || data.purchase_detected) {
+        triggerAutoEnd(data)
       }
     },
     onError: (msg) => {
@@ -221,13 +235,60 @@ function stopGeneration() {
 }
 
 // ----- 结束演练 + 教练评价 -----
+
+// 收到后端的自动结束信号：先给用户一句可见反馈，再去刷报告。
+function triggerAutoEnd(data) {
+  autoEndNotice.value = data.end_reason === 'max_turns'
+    ? '已达到本场最大轮次，演练自动结束，正在生成教练报告…'
+    : '顾客已成交，演练自动结束，正在生成教练报告…'
+  pendingAutoEnd.value = true
+  if (autoEndTimer) clearTimeout(autoEndTimer)
+  // 延迟一点，让用户先把客户的成交话读完
+  autoEndTimer = setTimeout(() => {
+    autoEndTimer = null
+    runAutoEnd()
+  }, 1200)
+}
+
+// 自动结束专用入口：流式输出还在跑就先记下意图，等它停下来再执行。
+async function runAutoEnd() {
+  if (autoEndRunning) return
+  if (isStreaming.value) {
+    pendingAutoEnd.value = true
+    return
+  }
+  if (!sessionId.value) return
+  pendingAutoEnd.value = false
+  autoEndRunning = true
+  try {
+    await runEvaluation()
+  } finally {
+    autoEndRunning = false
+  }
+}
+
+// 流式输出刚结束时，把被 isStreaming 挡下的自动结束补上。
+watch(isStreaming, (streaming) => {
+  if (!streaming && pendingAutoEnd.value) {
+    runAutoEnd()
+  }
+})
+
 async function endPractice() {
   if (isStreaming.value) return
   if (!sessionId.value) return
+  await runEvaluation()
+}
+
+async function runEvaluation() {
+  // 已经在评了就别再打一次：后端对同一场演练的并发评价直接 409，
+  // 前端重复请求既会刷出 409 错误，也会把"正在评估"变成一条吓人的错误横幅。
+  if (evaluationLoading.value) return
 
   evaluationLoading.value = true
   evaluation.value = ''
   reportStructured.value = null
+  reportReused.value = false
   stage.value = 'evaluation'
 
   try {
@@ -239,6 +300,7 @@ async function endPractice() {
     })
     evaluation.value = data.evaluation
     reportStructured.value = data.report_structured || null
+    reportReused.value = data.reused === true
     if (data.db_warning) console.warn('教练报告落库失败:', data.db_warning)
     if (data.db_report_id) console.info('报告已落库 ID:', data.db_report_id)
 
@@ -279,7 +341,14 @@ function restartTraining() {
   evaluation.value = ''
   dbVerify.value = null
   reportStructured.value = null
+  reportReused.value = false
   error.value = null
+  autoEndNotice.value = ''
+  pendingAutoEnd.value = false
+  if (autoEndTimer) {
+    clearTimeout(autoEndTimer)
+    autoEndTimer = null
+  }
   stage.value = 'welcome'
 }
 
@@ -344,6 +413,11 @@ const headerTitle = computed(() => {
         <button style="margin-left: 8px; color: var(--error); text-decoration: underline;" @click="error = null">关闭</button>
       </div>
 
+      <!-- ===== 自动结束提示 ===== -->
+      <div v-if="autoEndNotice" class="auto-end-banner" style="margin: 16px 24px 0;">
+        {{ autoEndNotice }}
+      </div>
+
       <!-- ===== Welcome 阶段 ===== -->
       <DemoHome v-if="stage === 'welcome'" @start="goStudentInfo" />
 
@@ -393,6 +467,7 @@ const headerTitle = computed(() => {
         :loading="evaluationLoading"
         :db-verify="dbVerify"
         :report-structured="reportStructured"
+        :reused="reportReused"
         @restart="restartTraining"
         @back="stage = 'practicing'"
       />

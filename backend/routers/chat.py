@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import re
 import threading
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -41,6 +43,26 @@ logger = logging.getLogger(__name__)
 # 但模型偶尔不遵守（标记缺失或跨 token 被吞）。这里在**后端完整文本**上做一次
 # 兜底判定——后端看到的是全量 token，不存在前端逐片段检测被切断的问题。
 END_TRAINING_MARKER = "[[END_TRAINING]]"
+
+# SSE 保活间隔（秒）与单轮对话总上限（秒）。
+#
+# 为什么需要保活：后端的"流式"其实是**假流式**——LLMClient 的
+# _StreamingLLMResponse 会先把整个响应读完再逐 chunk 回放，所以从
+# 用户点下发送到第一个 token 出现之间，链路上一个字节都没有。实测
+# 单轮对话要 82s 甚至 153s，这段时间前端的空闲看门狗（130s）会把一次
+# 正常的慢回答判成"服务端无响应"。发一条 SSE 注释（以 ':' 开头，浏览器
+# 与前端解析器都会忽略）就能让链路保持活着。
+#
+# 总上限必须小于前端的单轮总超时（300s），否则前端先放弃、后端还在跑。
+KEEPALIVE_INTERVAL_SECONDS = 15
+CHAT_MAX_SECONDS = 240
+# 单场演练的最大轮数，超过后由后端自动收口会话。
+#
+# 为什么需要上限：顾客买不买是顾客的决定，但顾客**一直不买**也是可能的
+# （人设本来就是来比价、来犹豫的）。没有上限时这类会话永远停在 active，
+# 实测库里滞留了 9 场，最老的 25 小时——学员分不清"我练完没有"，统计也失真。
+# 成交优先收口；没成交但轮数用满了，也收口并照样出教练报告。
+AUTO_END_MAX_TURNS = int(os.getenv("TRAINING_MAX_TURNS", "20"))
 # 只用「明确决策语句」做兜底，不用裸词"包起来"——否则"包起来是什么意思？"
 # 这类询价/理解性问题会误判，过早结束演练。
 # 只用「收尾性」成交话术：意向表达（如"我想买就趁现在"）不算，
@@ -288,12 +310,22 @@ def _run_agent_stream(
     worker.start()
 
     try:
+        started_at = time.monotonic()
         while True:
             try:
-                item = event_queue.get(timeout=120)
+                item = event_queue.get(timeout=KEEPALIVE_INTERVAL_SECONDS)
             except queue.Empty:
-                yield _sse_event("error", {"message": "Agent 响应超时（120s）"})
-                return
+                # 长时间没有事件不代表出错：模型还在生成。发一条 SSE
+                # 注释保活，别让前端的空闲看门狗替我们把慢回答判成失败。
+                elapsed = time.monotonic() - started_at
+                if elapsed > CHAT_MAX_SECONDS:
+                    yield _sse_event(
+                        "error",
+                        {"message": f"单轮对话超过 {CHAT_MAX_SECONDS} 秒仍未完成，已中断"},
+                    )
+                    return
+                yield ": keepalive\n\n"
+                continue
             if item is None:
                 break
             event_type, data = item
@@ -314,18 +346,21 @@ def _run_agent_stream(
         # 注意：落库失败不能阻断对话，但**必须留下痕迹**——
         # 历史上有过 except: pass 导致整场对话静默丢失、用户毫不知情的事故。
         db_warning = ""
+        db_sid = 0
+        turn_index = 0
         if is_customer and full_text_parts:
+            # session.messages 末尾两条：user=销售顾问, assistant=客户
+            # 这段刻意放在 try 外面：turn_index 还要用于"最大轮数自动收口"，
+            # 落库失败不能把轮数算丢——算错会把正在进行的演练误判成超轮。
+            sales_msg = ""
+            recent = [m for m in session.messages if m.get("role") in ("user", "assistant")]
+            if recent:
+                if recent[-1].get("role") == "user":
+                    sales_msg = recent[-1].get("content", "")
+                elif len(recent) >= 2:
+                    sales_msg = recent[-2].get("content", "")
+            turn_index = len(recent) // 2
             try:
-                # session.messages 末尾两条：user=销售顾问, assistant=客户
-                sales_msg = ""
-                recent = [m for m in session.messages if m.get("role") in ("user", "assistant")]
-                if recent:
-                    if recent[-1].get("role") == "user":
-                        sales_msg = recent[-1].get("content", "")
-                    elif len(recent) >= 2:
-                        sales_msg = recent[-2].get("content", "")
-                turn_index = len(recent) // 2
-
                 with db.get_conn() as conn:
                     with conn.cursor() as cur:
                         cur.execute(
@@ -377,21 +412,50 @@ def _run_agent_stream(
                 db_warning = f"本轮对话未写入数据库：{exc}"
                 logger.exception("turn 落库失败：agent_session_id=%s", session.id)
 
-        done_data: dict[str, Any] = {"session_id": session.id}
-        if db_warning:
-            done_data["db_warning"] = db_warning
-        # 顾客 Agent：在完整文本上统一判定成交，避免前端逐片段检测被切断。
+        # ------------------------------------------------------------------
+        # 自动结束会话：由后端判定并**由后端写库**
+        #
+        # 以前这里只下发 purchase_detected，写 sessions.status 的只有
+        # /api/training/evaluate。也就是说"自动结束"完全依赖前端那个
+        # 1200ms 定时器去调 evaluate：页面一关、用户一走、网络一抖，
+        # 会话就永远停在 active。实测库里 active 积了 9 场，最老 25 小时。
+        #
+        # 现在后端自己把会话收口（sessions.status/ended_at），
+        # 前端只是"顺便把教练报告刷出来"，不再承担会话生命周期的责任。
+        # ------------------------------------------------------------------
+        auto_end_reason = ""
+        purchase_detected = False
         if is_customer:
             action = tags.get("action", "").lower()
             if action in ("purchase", "leave"):
-                done_data["purchase_detected"] = True
-                done_data["end_reason"] = action
+                purchase_detected = True
+                auto_end_reason = action
             elif detect_purchase_commitment(customer_raw):
-                done_data["purchase_detected"] = True
-                done_data["end_reason"] = "signal"
-            # 带上本轮状态，前端可用于展示客户情绪变化
-            if tags:
-                done_data["customer_state"] = tags.get("state", "")
+                purchase_detected = True
+                auto_end_reason = "signal"
+            elif turn_index >= AUTO_END_MAX_TURNS:
+                # 顾客一直没决定：不能让它无限期占着 active。
+                # 这场照样出教练报告——"没成交"本身就是有价值的训练结果。
+                auto_end_reason = "max_turns"
+
+        if auto_end_reason and db_sid:
+            try:
+                db.end_session(db_sid)
+            except Exception as exc:  # noqa: BLE001 - 收尾失败不阻断对话
+                db_warning = f"会话自动收尾失败：{exc}"
+                logger.exception("自动结束会话写库失败：db_session_id=%s", db_sid)
+
+        done_data: dict[str, Any] = {"session_id": session.id}
+        if db_warning:
+            done_data["db_warning"] = db_warning
+        if purchase_detected:
+            done_data["purchase_detected"] = True
+        if auto_end_reason:
+            done_data["auto_end"] = True
+            done_data["end_reason"] = auto_end_reason
+        # 带上本轮状态，前端可用于展示客户情绪变化
+        if tags:
+            done_data["customer_state"] = tags.get("state", "")
         yield _sse_event("done", done_data)
 
     except Exception as exc:  # noqa: BLE001
@@ -431,8 +495,15 @@ async def chat_stream(
         if session.scenario_id and session.scenario_id not in manager.config.scenario_prompts:
             scenario = get_scenario(session.scenario_id)
             if scenario is not None:
+                # 场景正文里带 MySQL 客户画像的"剧本细则"，重启后补登记
+                # 也要把画像一起带上，否则续聊时顾客会退回内置人设。
+                profile = None
+                try:
+                    profile = db.get_customer_profile(scenario.id)
+                except Exception:  # noqa: BLE001 - 画像取不到不该阻断对话
+                    profile = None
                 manager.register_scenario_prompt(
-                    scenario.id, build_scenario_brief(scenario)
+                    scenario.id, build_scenario_brief(scenario, profile)
                 )
     else:
         session = session_mgr.new_session(work_dir=str(manager.config.resolved_work_dir()))

@@ -13,9 +13,10 @@
  *   signal                   — AbortSignal，可用于中断
  */
 
-// 后端 SSE 在 120s 无事件时发 error 并结束；前端必须有自己的兜底，
-// 否则后端进程被 kill、网络半开这类情况下，界面会永远转圈（没有任何报错）。
-const IDLE_TIMEOUT_MS = 130_000 // 比后端 120s 兜底多 10s，让后端的错误先说话
+// 后端每 15s 发一条 SSE 注释保活（模型还在生成时也会发），所以这里的
+// 空闲看门狗只在"后端进程被杀 / 网络半开"时才会响——那正是它该响的场景。
+// 后端的单轮总上限是 240s，前端 300s：后端先报错，前端不会先放弃。
+const IDLE_TIMEOUT_MS = 130_000
 const TOTAL_TIMEOUT_MS = 300_000 // 单轮总上限，防止慢速持续吐字把页面钉死
 
 export async function streamChat({ message, sessionId, onToken, onToolCall, onToolResult, onDone, onError, signal }) {
