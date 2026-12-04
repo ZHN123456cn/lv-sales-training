@@ -11,6 +11,20 @@ sqlite-vec
 jieba>=0.42.1
 mcp>=1.9.3
 
+# --- A/B 对照引擎（LangGraph）---
+# 生产链路（agent/loop.py 手写 ReAct + backend/）完全不 import 它，
+# 只有 agent/langgraph_impl/ 和 tests/test_langgraph_*.py 需要。
+# 但这两处是裸 import，不是 importorskip：漏装会让 pytest 在 collection 阶段
+# 直接 ImportError，于是"240 passed"只在装过它的那台机器上成立。必须列进来。
+# langchain-core 由 langgraph 传递引入（当前 1.6.x），不要单独钉版本，
+# 否则两者升级节奏不一致时会锁死解析。
+langgraph>=1.0.0
+
+# 根目录 ReAct_agent_loop_tool_schema.py 用的是原生 LangChain API
+# （langchain.tools.Tool / langchain_openai.ChatOpenAI / PromptTemplate），
+# 属最早的教学脚本，不在运行链路也不在测试里，故不列入依赖。
+# 需要跑它时单独装：pip install "langchain>=1.0" langchain-openai langchain-community
+
 # --- 后端 API ---
 fastapi>=0.110.0
 uvicorn[standard]>=0.27.0
