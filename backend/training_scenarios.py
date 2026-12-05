@@ -213,17 +213,64 @@ CUSTOMER_OUTPUT_CONTRACT = (
 )
 
 
+COACH_OUTPUT_CONTRACT = (
+    "【本轮输出格式】\n"
+    "直接输出评价报告正文，不要输出任何思考过程、分析或前言。\n"
+    "报告必须包含且只包含以下结构，缺一段就解析不出结构化结果：\n"
+    "## 演练评估报告\n"
+    "\n"
+    "**学员**：{姓名}  **学号**：{学号}  **场景**：{场景名}\n"
+    "\n"
+    "### 综合得分：X / 50 分\n"
+    "\n"
+    "| 评价维度 | 得分 | 简评 |\n"
+    "|---------|------|------|\n"
+    "| 接待礼仪 | X/10 | xxx |\n"
+    "| 需求挖掘 | X/10 | xxx |\n"
+    "| 产品知识 | X/10 | xxx |\n"
+    "| 销售技巧 | X/10 | xxx |\n"
+    "| 沟通表达 | X/10 | xxx |\n"
+    "\n"
+    "### ✅ 亮点\n"
+    "1. **亮点标题**\n"
+    "   亮点正文。\n"
+    "\n"
+    "### 🔧 待改进\n"
+    "1. **问题：问题标题**\n"
+    "   问题描述：具体现象，引用学员原话。\n"
+    "   **建议**：改进建议\n"
+    "   **示范话术**：\n"
+    "   > \"示范话术内容\"\n"
+    "\n"
+    "### 📝 总结\n"
+    "xxx\n"
+    "\n"
+    "### 🎯 下一步练习建议\n"
+    "1. xxx\n"
+    "\n"
+    "硬性要求：\n"
+    "1. 必须有「### 综合得分：X / 50 分」这一行，X 写五维之和；"
+    "五个维度的得分各为 1-10 的整数，总分就是这五项相加的结果。\n"
+    "2. 「**问题**」「**建议**」「**示范话术**」必须各占一行，"
+    "示范话术用 `> \"...\"` 引用块单独成行——挤在一行会让解析器把示范话术"
+    "当成建议的后半截。\n"
+    "3. 亮点和待改进的每一条都要有加粗标题。\n"
+    "4. 「**问题**」下一行必须写问题描述正文，并在里面引用学员的原话——"
+    "这一行是评价原句的唯一来源，不写就取不到任何证据。"
+)
+
+
 def build_scenario_brief(scenario: Scenario, profile: dict | None = None) -> str:
     """场景正文：每轮注入 system prompt 的 `<scenario>` 段内容。
 
     只含"这一场是谁、预算多少、知识水平如何"这类**稳定事实**；
     不含「开场行为」——那句话只在第 1 轮有意义，每轮都注入会让顾客反复打招呼。
 
-    末尾钉一条输出格式契约：IDENTITY.md 里那份完整格式说明被埋在 7.8KB
-    提示词的中段，后面还跟着 `<scenario>`、Skill rules、Memory rules。实测有
-    整场 6 轮全部漏掉状态标记行（turns 的 state/emotion/objection/signal
-    全为 NULL），状态链直接断掉。在离生成最近的位置再钉一次，成本是一段
-    200 字的文本，收益是状态字段不再随机丢。
+    这里**不再**带输出格式契约：契约改由 AgentConfig.output_contract
+    钉到 system prompt 的末尾（见 agent/context.py）。原先契约写在本段里，
+    后面还跟着 Skill rules、skills 列表、Memory rules、<memory>——
+    几百上千 token 把契约埋在中段，模型经常漏掉格式要求，实测整场 6 轮
+    全部漏掉状态标记行（turns 的 state/emotion 全为 NULL）。
     """
     extra = build_profile_section(profile)
     profile_block = (
@@ -234,8 +281,7 @@ def build_scenario_brief(scenario: Scenario, profile: dict | None = None) -> str
     return (
         f"【场景】{scenario.title}\n"
         f"{scenario.description}\n\n"
-        f"【顾客画像】\n{profile_block}\n\n"
-        f"{CUSTOMER_OUTPUT_CONTRACT}"
+        f"【顾客画像】\n{profile_block}"
     )
 
 
@@ -278,6 +324,32 @@ _DIM_ROW = re.compile(r"^\|\s*([^|]+?)\s*\|\s*(\d+(?:\.\d+)?)\s*/\s*10\s*\|", re
 # 总分：`### 综合得分：24 / 50 分`
 _TOTAL = re.compile(r"(综合得分\s*[:：]\s*)(\d+(?:\.\d+)?)(\s*/\s*)(\d+(?:\.\d+)?)")
 
+# 总分上限：五个维度各 1-10 分。
+TOTAL_MAX = 50
+
+
+def _insert_total_line(text: str, total: float) -> str:
+    """把派生出来的总分写回正文，让下游正则照样能匹配到。
+
+    插在评分表**前面**（表头之前），不能插在表头和第一行之间——
+    那样会把表格撑成两段，markdown 直接坏掉。
+    """
+    lines = text.splitlines()
+    idx = next((i for i, ln in enumerate(lines) if _DIM_ROW.match(ln)), None)
+    if idx is None:
+        return text
+    start = idx
+    # 回退到表头行（表头与分隔行都以 | 开头）
+    while start > 0 and lines[start - 1].lstrip().startswith("|"):
+        start -= 1
+    lines.insert(start, "")
+    lines.insert(
+        start + 1,
+        f"### 综合得分：{total:g} / {TOTAL_MAX} 分（总分按各维度之和派生）",
+    )
+    lines.insert(start + 2, "")
+    return "\n".join(lines)
+
 
 def reconcile_report_total(text: str, expected_dims: list[str]) -> tuple[str, dict]:
     """让「综合得分」等于各维度之和，并在改写处标注。
@@ -292,19 +364,22 @@ def reconcile_report_total(text: str, expected_dims: list[str]) -> tuple[str, di
         宁可保留一个可疑的总分（质检器的 T-TOTAL-01 会抓），
         也不能因为正则没匹配全就把报告改坏。
 
+    唯一例外是「总分行整个缺失」：五维齐全时，维度之和是**可验证的派生值**
+    （报告 35 实测就属于这一类——它写全了五个维度却没写总分行，
+    导致 total_score 落库为 NULL、前端拿不到分数）。
+    这不是猜：数值由表里的五个数字直接相加得到，且会把派生出的总分
+    写回正文，让下游正则照样能匹配到。
+
     Returns:
         (新文本, info)。info.reason 取值：
         - `ok`            总分与维度之和一致，未改动
         - `fixed`         不一致，已按维度之和改写
-        - `no_total`      没找到「综合得分」
+        - `derived`       没找到「综合得分」，但五维齐全，已按维度之和补出总分
+        - `no_total`      没找到「综合得分」，且维度不齐，不补
         - `no_dims`       没解析到任何维度分
         - `partial`       维度数与预期不符（可能缺项），不改
         - `out_of_range`  维度之和超过分母或为负，不改
     """
-    total_match = _TOTAL.search(text)
-    if total_match is None:
-        return text, {"reason": "no_total"}
-
     dims: dict[str, float] = {}
     for name, score in _DIM_ROW.findall(text):
         name = name.strip()
@@ -312,6 +387,21 @@ def reconcile_report_total(text: str, expected_dims: list[str]) -> tuple[str, di
         # 但仍要求维度名在预期集合里，避免把别的表格算进来。
         if name in expected_dims:
             dims[name] = float(score)
+
+    total_match = _TOTAL.search(text)
+    if total_match is None:
+        # 没有总分行：五维齐全就派生一个，维度不齐就原样放行。
+        if not dims:
+            return text, {"reason": "no_total"}
+        if len(dims) != len(expected_dims):
+            return text, {"reason": "no_total", "found": sorted(dims), "dims": dims}
+        computed = sum(dims.values())
+        if computed <= 0 or computed > TOTAL_MAX:
+            return text, {"reason": "out_of_range", "computed": computed, "max": TOTAL_MAX}
+        return (
+            _insert_total_line(text, computed),
+            {"reason": "derived", "computed": computed, "dims": dims},
+        )
 
     if not dims:
         return text, {"reason": "no_dims"}

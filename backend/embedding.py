@@ -37,6 +37,12 @@ def _tokens(text: str) -> list[str]:
     return tokens or [text]
 
 
+def tokenize(text: str) -> list[str]:
+    """公开的切分入口。词法召回（BM25）与向量 embedding 共用同一套切分，
+    保证两条通道看到的"词"是一致的。"""
+    return _tokens(text)
+
+
 def embed_text(text: str, dim: int = VECTOR_DIM) -> list[float]:
     """生成确定性的 1024 维 L2 归一化哈希向量。"""
     vec = [0.0] * dim

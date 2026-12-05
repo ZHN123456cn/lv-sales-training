@@ -3,8 +3,17 @@
 指标口径（写进简历前先看这里）：
   - hit@k   : 前 k 条里出现正确出处的题目占比
   - MRR     : 正确出处排名的倒数均值（第 1 名=1.0，第 3 名=0.33）
-  - 拒答率  : 覆盖外题目中，"最高相似度低于阈值"的占比（越高越好）
-  - 误注入率: 覆盖外题目中，阈值过滤后仍有资料被塞进 prompt 的占比（越低越好）
+  - 可答题有资料: 阈值下仍然检索到**任意**资料的题目占比（越高越好）
+  - 正确资料保留 : 阈值下仍然检索到**正确出处**的题目占比（越高越好）
+  - 覆盖外漏放   : 覆盖外题目中，阈值下仍有资料被塞进 prompt 的占比（越低越好）
+
+关于阈值扫描为什么必须真调 search()：
+    检索的"准入"是**多通道规则**，不是"按某个分数过滤"——
+    向量通道看余弦阈值，专名通道可以绕过阈值直接放行。
+    所以不能拿一份"关掉阈值的全量结果"再按分数事后过滤来模拟，
+    那样模拟出来的漏放率跟线上真实行为对不上（早期版本就是这么算错的：
+    词法通道的 BM25 分被当成相似度，测出 4/4 漏放，线上却未必如此）。
+    现在每一档阈值都**真的调用一次 retrieval.search()**，测的就是线上行为。
 
 用法：
     python backend/scripts/eval_retrieval.py                 # 打印 + 阈值扫描
@@ -40,7 +49,7 @@ def run(top_k: int = 5) -> dict:
     items = json.loads(QUESTIONS.read_text(encoding="utf-8"))["items"]
     rows = []
     for item in items:
-        # 关闭阈值，拿完整排名，用于算 hit@k 与阈值标定
+        # 关闭阈值，拿完整排名，用于算 hit@k 与 MRR（纯排序能力）
         hits = retrieval.search(item["query"], top_k=top_k, min_score=-1.0)
         rank = 0
         for i, h in enumerate(hits, 1):
@@ -86,16 +95,26 @@ def run(top_k: int = 5) -> dict:
 def sweep(result: dict) -> list[dict]:
     """阈值扫描：找一个能同时保住可答题、卡住覆盖外题的门槛。
 
-    注意：阈值是**逐条过滤**，所以判断标准是
-    「过滤后还剩至少一条」而非「top1 分数够高」——top1 被砍但 top2 命中仍然可用。
+    每一档阈值都真调一次 retrieval.search()，所以测的是线上真实行为。
     """
     ans = [r for r in result["rows"] if r["type"] == "answerable"]
     oos = [r for r in result["rows"] if r["type"] == "out_of_scope"]
+    items = {it["id"]: it for it in json.loads(QUESTIONS.read_text(encoding="utf-8"))["items"]}
     out = []
     for t in [x / 100 for x in range(10, 45, 5)]:
-        kept = sum(1 for r in ans if any(s >= t for s in r["scores"]))
-        correct_kept = sum(1 for r in ans if r["rank"] > 0 and r["correct_score"] >= t)
-        leaked = sum(1 for r in oos if any(s >= t for s in r["scores"]))
+        kept = 0
+        correct_kept = 0
+        leaked = 0
+        for r in ans:
+            hits = retrieval.search(items[r["id"]]["query"], top_k=5, min_score=t)
+            if hits:
+                kept += 1
+            if any(_match(h, items[r["id"]]) for h in hits):
+                correct_kept += 1
+        for r in oos:
+            hits = retrieval.search(items[r["id"]]["query"], top_k=5, min_score=t)
+            if hits:
+                leaked += 1
         out.append({
             "threshold": t,
             "answerable_with_any_doc": kept,

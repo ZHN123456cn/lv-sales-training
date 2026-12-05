@@ -76,6 +76,12 @@ class ContextManager:
             if memory_text.strip() or self._config.memory.context_inject_when_empty:
                 parts.append(f"<memory>\n{self._truncate_memory(memory_text)}\n</memory>")
 
+        # 输出契约放最后：契约被中间几百 token 的 Skill/Memory 内容埋住时，
+        # 模型会漏掉格式要求（实测整场漏状态标记行）。放末尾 = 离生成只有一步。
+        contract = (self._config.output_contract or "").strip()
+        if contract:
+            parts.append(f"<output_contract>\n{contract}\n</output_contract>")
+
         return "\n\n".join(parts)
 
     def _truncate_memory(self, text: str) -> str:

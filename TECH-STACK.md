@@ -81,16 +81,20 @@
 
 | 表 | 行数 | 作用 |
 |---|---|---|
-| `sales_trainees` | 42 | 学员（姓名 + 学号 + 班级，三列都已接通） |
+| `sales_trainees` | 44 | 学员（姓名 + 学号 + 班级，三列都已接通） |
 | `scenarios` | 9 | 5 个内置场景 + 同步来的场景 + `unknown` 哨兵 |
 | `customer_profiles` | 11 | 剧本细则：5 条生效（对应 5 个内置场景）+ 3 条历史画像（inactive）+ 1 条 `legacy_unknown` 哨兵（inactive）+ 2 条废弃画像（inactive） |
-| `sessions` | 65 | 一场演练；`agent_session_id` 桥接 JSON 会话；`customer_profile_id` 外键零孤儿 |
-| `turns` | 217 | 逐轮对话；6 个标签列统一用 NULL 表示"模型没说" |
-| `coach_reports` | 33 | 报告正文 + 总分 + 五维分 + 四段结构化列 + `citations` |
+| `sessions` | 67 | 一场演练；`agent_session_id` 桥接 JSON 会话；`customer_profile_id` 外键零孤儿 |
+| `turns` | 221 | 逐轮对话；6 个标签列统一用 NULL 表示"模型没说" |
+| `coach_reports` | 36 | 报告正文 + 总分 + 五维分 + 四段结构化列 + `citations` |
 | `rag_chunks` | 56 | 知识切片 + float32 向量 |
 
-> 行数快照时间：2026-12-04 15:55（Asia/Shanghai）。
-> `sessions.status` 分布：`completed 38 / aborted 27 / active 0`。
+> 行数快照时间：2026-12-05 17:45（Asia/Shanghai）。
+> `sessions.status` 分布：`completed 40 / aborted 26 / active 1`。
+> `coach_reports.report_id` 最大 37 但只有 36 行——`report_id=16` 是一处历史空洞
+> （早期回填实验时删的），不是本轮改动造成的。
+> `turns.state_after` 非空 172 / 221（77.8%），`turns.objection` 非空 94。
+> `coach_reports.total_score` 现已 **0 条 NULL**（见第十二节）。
 > 那 9 条历史 `active`（12:43–13:54 产生于"自动结束"修复**之前**）已用
 > `backend/scripts/reap_stale_sessions.py --minutes 80 --apply` 回收为 `aborted`，
 > 现在 active 归零。修复后由后端收口，同类会话不会再新增。
@@ -157,12 +161,16 @@ python -m backend.scripts.eval_retrieval
    （`max_retries 3` 意味着最多 4 次尝试，229s = 3 次超时 + 1 次成功）。
    本轮已做三件事：`max_retries` 3→1；新增总时长闸门 `deadline 300`（超 504 且**不写库**）；
    教练改用独立的 LLMClient（`evaluation_timeout 240`，不再被对话场景的 60s 误伤）。
-   残留问题：闸门 300s < 前端 420s 是有意的，但一次评价**仍可能跑满 300s**。
-   —— 进度条已补（见第十一节 11.1），但"跑满 300s"本身没解决：
-   根因仍是非流式调用一次性读 body，要根治得改成流式生成。
+   —— 进度条已补（见第十一节 11.1）。
+   —— 2026-12-05 **根治**：教练这类"无工具"场景改为全程流式
+   （`agent/loop.py::stream_run` + `agent/llm.py::_StreamingLLMResponse`）。
+   实测直连 345 个 chunk，首 chunk 0.03s、末 chunk 14.08s；
+   SSE 首事件 2.84s / 1.14s / 1.00s，总耗时 3.18s / 1.74s / 1.54s——不再有 229s 卡顿。
+   闸门 300s < 前端 420s 保持不变（余量充足，不会卡死）。
 2. **Embedding 不是语义模型**：字符 n-gram 哈希只对字面重合敏感，同义改写检索不到。
    换真 embedding 必须重标 `MIN_SCORE`，旧基线作废。
-3. **未做混合召回**：MySQL 全文/ngram + RRF 融合尚未接入。
+3. ~~**未做混合召回**~~ —— 2026-12-05 已接入向量 + 专名 + BM25 的 RRF 混合召回，
+   hit@1 65% → 85%、MRR 0.692 → 0.892（详见第十二节 12.4）。
 4. **无鉴权**：接口裸奔，仅绑定 127.0.0.1，适合内网/演示，不适合公网。
 5. ~~**`sqlalchemy` 死依赖**未清理。~~ —— 2026-12-04 已从 `requirements.txt` 移除。
 6. **状态标签仍会随机丢**：提示词加固后实测 6/6 轮合规，但根因是模型遵从性，
@@ -173,7 +181,7 @@ python -m backend.scripts.eval_retrieval
    不会再积压（成交即收口，超轮也收口）。
    —— 2026-12-04 15:31 已用 `--minutes 80 --apply` 回收完毕，`active` 归零。
 8. ~~**`class_name` 没有输入口**~~ —— 2026-12-04 已打通（见第十一节 11.2）。
-   存量 42 条里仍有 37 条是 NULL（历史数据），要按班级统计得先回填。
+   存量 44 条里仍有 37 条是 NULL（历史数据），要按班级统计得先回填。
 9. **浏览器 E2E 仍是手动触发**：用例已进仓库（`tests/test_e2e_auto_end_browser.py`），
    但默认 `-m "not e2e"` 不跑——它每次要打 3 分钟真实 LLM，CI 里得配 API key 才能进。
 
@@ -429,3 +437,93 @@ SSE `done` 带 `auto_end=true`、**没有点过 `restart-btn`**、无错误横�
 | `npm run build` | `vite v5.4.21 ✓ 22 modules transformed`，`index-BPLcsQ2_.js` 89.93 kB（gzip 36.16 kB） |
 | 班级字段 | 表单 → start → DB → 查询接口 → 前端，全链路通 |
 | 评价进度 | 真实评价中 `writing` → `done`，`ok=true`，耗时 52.42s |
+
+---
+
+## 十二、优化轮次 2（2026-12-05，修复上一轮的回归 + 混合召回）
+
+上一轮（第十一节）改了教练输出契约和检索链路，但**没有拿真实报告跑过一遍**，
+于是契约改动本身引入了两个回归。本轮的起点是"拿真实数据复现"，不是"再读一遍代码"。
+
+### 12.1 三个回归的真实根因
+
+| 症状 | 根因 | 修法 |
+|---|---|---|
+| `total_score` 落库 NULL | 模型没写「### 综合得分」行 → 正则匹配不到 → 没有兜底 | 五维齐全时按**维度之和派生**总分（可验证的确定值，不是猜），并写回正文让下游正则照样能匹配 |
+| `evidence_quotes` 恒空 + 建议串味 | 解析器在"加粗部分是字段名"时把 `detail` 一起清空了；引用原句只从 `detail` 取 | `detail` 永不因等于标题而被清空；裸标签与加粗冒号两种写法都取到正文 |
+| 报告格式漂移 | **两份模板冲突**：`workspace_coach/IDENTITY.md` 的格式段 与 `COACH_OUTPUT_CONTRACT` 不一致，模型跟的是前者 | 两份对齐 + `IDENTITY.md` 纳入版本控制 + 加一条断言防漂移 |
+
+第三条是最关键的一条：**不是模型不听话，是提示词里放着两份互相打架的模板**。
+`workspace_coach/IDENTITY.md` 此前在 `.gitignore` 里（只有 `workspace_customer/IDENTITY.md`
+被纳管），所以它可以在没人察觉的情况下漂移半年。
+
+### 12.2 改动清单
+
+- `backend/report_parser.py`：`_parse_item` 重写正文抽取逻辑，新增 `_body_text`；
+  两种问题写法都认，且**不丢正文**。
+- `backend/training_scenarios.py`：`reconcile_report_total` 新增 `derived` 分支
+  （缺总分行但五维齐全 → 派生并写回）；`COACH_OUTPUT_CONTRACT` 加"问题描述"行；
+  新增 `TOTAL_MAX`、`_insert_total_line`。
+- `backend/routers/training.py`：`total_score` 增加五维之和兜底；对话拼装时对
+  顾客消息调 `strip_customer_tags`，`[state:...]` 不再污染检索词。
+- `backend/routers/knowledge.py`：`/api/knowledge/search` 改走混合召回（原来只走纯向量）。
+- `workspace_coach/IDENTITY.md`：模板改成与契约一致，**并纳入版本控制**。
+- `backend/scripts/backfill_report_structured.py`：新增 `total_score` 回填。
+- `tests/test_coach_contract_consistency.py`：新增 3 例，锁住两份模板不再漂移。
+
+### 12.3 实测证据
+
+真实调用 `POST /api/training/evaluate`（后端 8000 端口，MySQL 真库）：
+
+| 项 | 修复前（report_id=35） | 修复后（report_id=36 / 37） |
+|---|---|---|
+| `total_score` | **NULL** | **12.0 / 7.0**，且等于五维之和 |
+| `total_reconciled` | `no_total` | `ok` / `derived` |
+| `evidence_quotes` | **0 条** | **4 条 / 11 条** |
+| `suggestion` 含「示范话术」 | **是**（串味） | **否** |
+| `retrieval_query` 含 `[state:...]` | **是** | **否** |
+| 报告格式 | 裸标签同行、无总分行 | 与契约逐字一致 |
+| 真实 wall 耗时 | 49.79s | **53.68s**（#37，6 轮）/ **32.13s**（#38，1 轮） |
+
+`/api/knowledge/search` 同一 query 的 top-1：
+修复前是 `Neverfull`（cos 0.249，Capucines 切片根本不在 top5），
+修复后是 `02 LV 产品基础 > 2.7 Capucines`。
+
+历史数据一并修好：`coach_reports` 的 `total_score IS NULL` 从 1 → **0**，
+有 `evidence_quotes` 的报告 29 → **32**。
+
+### 12.4 混合召回前后对比（20 条评测题）
+
+| 指标 | 基线（纯向量） | 混合召回 |
+|---|---|---|
+| hit@1 | 65.0% | **85.0%** |
+| hit@3 | 75.0% | **95.0%** |
+| hit@5 | 75.0% | **95.0%** |
+| MRR | 0.692 | **0.892** |
+| 阈值 0.20 可答有资料 | 17/20 | **20/20** |
+| 阈值 0.20 覆盖外漏放 | 0/4 | **0/4** |
+
+准入权只给「向量」和「专名」两条通道，BM25 只改名次没有准入权——
+否则覆盖外问题的漏放会从 0/4 涨到 4/4。详见 `backend/retrieval.py` 文件头。
+
+### 12.5 本轮实测汇总
+
+| 项 | 实测值 |
+|---|---|
+| `pytest -q` | **284 passed / 1 deselected**（27 个测试文件） |
+| `npm run build` | `vite v5.4.21 ✓ 22 modules transformed`，`index-BPLcsQ2_.js` 89.93 kB（gzip 36.16 kB） |
+| 真实评价 | HTTP 200，wall 53.68s，`db_report_id=37`，`total_reconciled=ok` |
+| 真实评价（短对话） | HTTP 200，wall **32.13s**，`db_report_id=38`，11 条引用，4 条 citations |
+| 检索接口 | `/api/knowledge/search` top-1 = `02 LV 产品基础 > 2.7 Capucines` |
+| 历史回填 | `total_score IS NULL` 1 → 0；有 `evidence_quotes` 29 → 32 |
+
+### 12.6 这轮暴露出来、还没修的
+
+- **进度轮询只捕捉到 `writing`**：`retrieving` / `parsing` / `saving` 三个阶段
+  都在 1 秒内走完，0.3s 的轮询间隔天然会漏。阶段本身是准确的，只是轮询粒度太粗。
+- **状态标签合规率 77.8%**（`turns.state_after` 非空 172/221）：这是模型遵从性问题，
+  不是硬约束。契约里写了要求，但没有强校验。
+- **知识库里混着非业务文档**：`rewrite_suggestion_examples.md` 这类话术范例曾被
+  检索命中并进 `citations`，噪声。修法是给 `rag_chunks` 加分类白名单。
+- **前端没展示 `evidence_quotes` / `strengths.detail`**：字段已落库，但报告页
+  只显示 `weaknesses[].problem`，学员看不到"教练引了我哪句话"。

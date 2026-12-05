@@ -26,6 +26,7 @@ from ..core.agent_manager import AgentManager
 from ..dependencies import get_agent_manager, get_session_manager
 from ..report_parser import parse_report
 from ..retrieval import retrieval_for_evaluation
+from .chat import strip_customer_tags
 from ..training_scenarios import (
     COACH_EVALUATION_DIMENSIONS,
     build_customer_system_prompt,
@@ -162,6 +163,14 @@ async def start_training(
 
     # 构建客户系统提示
     system_prompt = build_customer_system_prompt(scenario, req.student_name, profile)
+    # 开场白不走 AgentLoop/ContextManager（它自己拼 system prompt），
+    # 所以契约要显式补上，否则开场这一轮没有状态标记行。
+    contract = getattr(getattr(manager, "config", None), "output_contract", "") or ""
+    if contract:
+        system_prompt = (
+            f"{system_prompt}\n\n"
+            f"<output_contract>\n{contract}\n</output_contract>"
+        )
 
     # 用 LLM 生成客户开场
     try:
@@ -416,6 +425,13 @@ async def _evaluate_impl(
         if not content or role not in ("user", "assistant"):
             continue
         # user = 销售顾问，assistant = 客户
+        # 顾客 Agent 的回复尾部带 [state:...] 状态标记行。这些标签对教练没有
+        # 意义，却会一路漏进检索 query（实测检索词里出现 "[state:observing]"，
+        # 词法通道拿它去匹配知识库，纯属噪声），所以进正文前先剥掉。
+        if role == "assistant":
+            content = strip_customer_tags(content)
+            if not content:
+                continue
         speaker = "销售顾问" if role == "user" else "客户"
         dialogue_lines.append(f"{speaker}：{content}")
         (sales_lines if role == "user" else customer_lines).append(content)
@@ -518,6 +534,18 @@ async def _evaluate_impl(
             # 只存 markdown 的话，"同一学员跨场次维度变化"只能靠解析文本，
             # 而每次报告的措辞并不稳定，等于把统计押在模型的语气上。
             structured = parse_report(evaluation)
+            # 总分兜底：正文里既没有「综合得分」行、正则也没抓到分数时，
+            # 用五个维度的和派生。五维之和是表里五个数字直接相加，
+            # 是可验证的确定值，不是猜——报告 35 就属于这一类，
+            # 结果 total_score 落库成 NULL，前端拿不到分数。
+            if total_score is None:
+                dims = {
+                    k: v
+                    for k, v in (structured.get("dimension_scores") or {}).items()
+                    if k in COACH_EVALUATION_DIMENSIONS
+                }
+                if len(dims) == len(COACH_EVALUATION_DIMENSIONS):
+                    total_score = float(sum(dims.values()))
             db_report_id = db.save_coach_report(
                 db_sid, trainee_id, scenario.id, evaluation, total_score,
                 citations=retrieval["citations_json"],
@@ -542,7 +570,7 @@ async def _evaluate_impl(
         # 用户看不到也没法核对。
         "dimension_scores": structured.get("dimension_scores") or None,
         "report_structured": structured or None,
-        # 便于排查"报告总分看着不对"：ok/fixed/no_total/partial/out_of_range
+        # 便于排查"报告总分看着不对"：ok/fixed/derived/no_total/partial/out_of_range
         "total_reconciled": total_info.get("reason"),
         # 本次评估依据的知识（前端可展示"报告引用了哪些资料"）
         "citations": retrieval["hits"],

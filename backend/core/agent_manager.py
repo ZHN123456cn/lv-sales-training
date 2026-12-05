@@ -94,6 +94,24 @@ class AgentManager:
             ensure_agent_workspace_contents(scope)
         self._config.agent_scope = scope
         self._config.identity_text = read_identity(scope)
+        # 输出契约跟着 agent 走：契约描述的是"这个 agent 怎么说话"，
+        # 顾客要输出状态标记行、教练要输出评分表。放在 config.output_contract
+        # 里由 ContextManager 钉到 system prompt 末尾（离生成最近的位置）。
+        self._config.output_contract = self._output_contract_for(agent_id)
+
+    @staticmethod
+    def _output_contract_for(agent_id: str) -> str:
+        """按 agent id 取输出契约。"""
+        from backend.training_scenarios import (
+            COACH_OUTPUT_CONTRACT,
+            CUSTOMER_OUTPUT_CONTRACT,
+        )
+
+        if agent_id == "customer":
+            return CUSTOMER_OUTPUT_CONTRACT
+        if agent_id == "coach":
+            return COACH_OUTPUT_CONTRACT
+        return ""
 
     def switch_agent(self, agent_id: str) -> None:
         """切换当前 Agent（非交互式）。会清空所有缓存的 loop。"""
@@ -155,10 +173,16 @@ class AgentManager:
             ensure_agent_workspace(scope)
         cfg.agent_scope = scope
         cfg.identity_text = read_identity(scope)
+        # 输出契约：副本是从共享 config 深拷贝来的，那份可能还留着顾客的
+        # 状态标记行契约。这里换成教练的评分表契约——否则教练会按顾客
+        # 的格式输出，报告结构解析不出来。
+        cfg.output_contract = self._output_contract_for("coach")
         # 教练评价要生成一整篇长报告。沿用对话的 60s read timeout 会把
         # 每次尝试都砍断——非流式调用是一次性读完整 body，生成 200 秒的
         # 报告在 60s 处被判超时，SDK 再重试，实测一次评价跑了 4 次尝试、
         # 229 秒。评价有自己的超时口径。
+        # （注：改成流式生成后这条注释的"非流式"前提已变，但独立超时
+        #  口径仍然必要——流式下它是"两个 chunk 之间的空闲超时"。）
         if cfg.llm.evaluation_timeout > 0:
             cfg.llm.timeout = cfg.llm.evaluation_timeout
         return cfg

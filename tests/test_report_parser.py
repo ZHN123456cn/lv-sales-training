@@ -88,6 +88,27 @@ FORMAT_LABEL = """## 📊 演练评估报告
 1. 练开场三句
 """
 
+# 写法四：裸标签同行 + 无总分行（实测 report_id=35 的真实形状）
+FORMAT_BARE_LABEL = """## 评分表
+
+| 评价维度 | 得分 | 简评 |
+|---------|------|------|
+| 接待礼仪 | 7/10 | 问候及时 |
+| 需求挖掘 | 5/10 | 能确认异议 |
+| 产品知识 | 3/10 | 表述笼统 |
+| 销售技巧 | 4/10 | 方向对 |
+| 沟通表达 | 6/10 | 简洁有礼 |
+
+## 亮点
+1. 对价格顾虑先表示理解，没有反驳顾客，符合处理价格异议时“不施压”的原则。
+
+## 待改进
+1. **问题**：价值塑造停留在“经典、耐看、会更有质感”等泛化表述，没有用具体事实解释价格差。 **建议**：按照材质、工艺复杂度逐项说明。 **示范话术**：“您在意价格很正常。与其只比较标价，我更希望和您把材质逐项看清楚。”
+
+## 总结
+本次演练展现了较好的接待意识。
+"""
+
 
 def test_table_format_five_dimensions():
     r = parse_report(FORMAT_TABLE)
@@ -155,3 +176,47 @@ def test_no_fabrication_when_sections_missing():
     assert r["dimension_scores"] == {}
     assert r["weaknesses"] == []
     assert r["growth_summary"] == ""
+
+
+def test_bare_label_format_keeps_problem_detail():
+    """裸标签写法（`**问题**：xxx`）必须留下问题描述。
+
+    实测 report_id=35 就是这个形状：加粗部分被识别成字段名「问题」后
+    被清空，detail 跟着被清空——detail 一空，引用原句就一个都取不到，
+    evidence_quotes 恒为空。
+    """
+    r = parse_report(FORMAT_BARE_LABEL)
+    assert len(r["weaknesses"]) == 1
+    w = r["weaknesses"][0]
+    assert w["detail"], "问题描述不能丢"
+    assert "价值塑造停留在" in w["detail"]
+
+
+def test_bare_label_format_quotes_are_extracted():
+    """问题描述里的引号内容要能进 evidence_quotes。"""
+    r = parse_report(FORMAT_BARE_LABEL)
+    assert r["evidence_quotes"], "引用原句不能为空"
+    assert any("经典、耐看、会更有质感" in q for q in r["evidence_quotes"])
+
+
+def test_bare_label_format_suggestion_excludes_demo():
+    """建议里不能混进示范话术——report_id=35 串味就串在这里。"""
+    r = parse_report(FORMAT_BARE_LABEL)
+    suggestion = r["weaknesses"][0]["suggestion"]
+    assert "按材质" in suggestion or "按照材质" in suggestion
+    assert "示范话术" not in suggestion
+    assert "与其只比较标价" not in suggestion
+
+
+def test_bare_label_format_rewrite_suggestions_extracted():
+    r = parse_report(FORMAT_BARE_LABEL)
+    assert len(r["rewrite_suggestions"]) == 1
+    assert "与其只比较标价" in r["rewrite_suggestions"][0]
+
+
+def test_bare_label_strength_without_bold_title():
+    """亮点没有加粗标题时（`1. xxx`），正文不能被清空。"""
+    r = parse_report(FORMAT_BARE_LABEL)
+    assert len(r["strengths"]) == 1
+    assert r["strengths"][0]["detail"], "亮点正文不能丢"
+    assert "对价格顾虑先表示理解" in r["strengths"][0]["detail"]

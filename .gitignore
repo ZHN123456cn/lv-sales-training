@@ -14,6 +14,12 @@ workspace*/
 !workspace_customer/
 workspace_customer/*
 !workspace_customer/IDENTITY.md
+# 教练 Agent 的提示词同理：它决定了报告的输出格式，不进版本控制就会
+# 与代码里的 COACH_OUTPUT_CONTRACT 悄悄漂移（实测模型跟着旧模板写，
+# 产出「**问题**：xxx **建议**：xxx」挤在一行的报告，结构化字段全部落空）。
+!workspace_coach/
+workspace_coach/*
+!workspace_coach/IDENTITY.md
 __pycache__/
 .pytest_cache/
 *.pyc

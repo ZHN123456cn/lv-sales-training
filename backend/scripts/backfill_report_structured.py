@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from backend import database as db  # noqa: E402
 from backend.report_parser import parse_report  # noqa: E402
+from backend.training_scenarios import COACH_EVALUATION_DIMENSIONS  # noqa: E402
 
 COLUMNS = (
     "dimension_scores",
@@ -42,7 +43,7 @@ def main() -> int:
     with db.get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                f"SELECT report_id, markdown_report, {', '.join(COLUMNS)} "
+                f"SELECT report_id, markdown_report, total_score, {', '.join(COLUMNS)} "
                 "FROM coach_reports ORDER BY report_id"
             )
             rows = cur.fetchall()
@@ -55,6 +56,17 @@ def main() -> int:
         parsed = parse_report(rec.get("markdown_report") or "")
 
         updates: dict[str, str | None] = {}
+        # total_score 为 NULL：报告没写「### 综合得分」行（实测 report_id=35
+        # 就是这种形状——五个维度都写了，唯独漏了总分行，导致总分落库成 NULL、
+        # 前端拿不到分数）。五维之和是可验证的派生值，据此补齐。
+        if rec.get("total_score") is None:
+            dims = {
+                k: v
+                for k, v in (parsed.get("dimension_scores") or {}).items()
+                if k in COACH_EVALUATION_DIMENSIONS
+            }
+            if len(dims) == len(COACH_EVALUATION_DIMENSIONS):
+                updates["total_score"] = float(sum(dims.values()))
         for col in COLUMNS:
             if rec.get(col):
                 continue  # 已有值不覆盖

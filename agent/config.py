@@ -181,6 +181,19 @@ class AgentConfig:
     # 后创建的会话覆盖先创建的会话（顾客 A 用着顾客 B 的场景，且不报错）。
     # 只读、按 id 取值，共享是安全的。
     scenario_prompts: dict[str, str] = field(default_factory=dict)
+    # 输出契约：钉到 system prompt **末尾**的格式硬约束。
+    #
+    # 为什么放末尾：
+    #   契约原先写在 <scenario> 段里，而 <scenario> 之后还跟着
+    #   "Skill rules" / skills 列表 / "Memory rules" / <memory>——
+    #   几百上千 token 的内容把契约埋在中段。模型对**末尾**的指令
+    #   最敏感，中间那段经常被漏掉，实测整场 6 轮全漏状态标记行
+    #   （turns 的 state/emotion 全为 NULL，状态链直接断掉）。
+    #   钉到末尾 = 契约离生成只有一步。
+    #
+    # 用**单值**而不是按场景分：契约描述的是"这个 agent 怎么说话"，
+    # 与具体场景无关；顾客/教练各自有一份，由 AgentManager 切换时写入。
+    output_contract: str = ""
 
     def resolved_work_dir(self) -> Path:
         """返回绝对工作目录路径。"""

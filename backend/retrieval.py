@@ -39,21 +39,196 @@ DEFAULT_TOP_K = 4
 # 参考资料在 prompt 里的最大长度，防止把对话挤出上下文
 MAX_REFERENCE_CHARS = 1800
 
+# ---------------------------------------------------------------------------
+# 混合召回：三条通道，职责严格分开
+# ---------------------------------------------------------------------------
+#   向量通道 (db.vector_search)  —— 负责「准入」：余弦 >= 阈值才进池。
+#   专名通道 (db.strong_search)  —— 负责「准入」：查询点名了某个专名，
+#                                   且该专名出现在切片标题里 -> 放行，
+#                                   即使余弦很低（实测 0.03-0.08）。
+#   词法通道 (db.lexical_search) —— 只负责「排序」：BM25 只能给已在池中的
+#                                   切片改名次，不能把池外的切片带进池。
+#
+# 为什么词法通道不能承担准入（实测数据）：
+#     中文 bigram 切分让「钱」「店里」「营」这类碎片 df=1、IDF 虚高，
+#     词法 top1 分：覆盖外问题 7.3-13.1，可答题问题 7.7-38.8，
+#     **两个集合完全重叠**——区分不出「该答」和「不该答」。
+#     早期版本让 BM25 通道无阈值进池，评测里覆盖外漏放从 0/4 变成 4/4，
+#     等于把向量通道守住的防线拆了。
+#
+# 为什么专名通道可以承担准入（实测数据）：
+#     专名有三条硬约束：纯拉丁字母数字、df <= 15、必须出现在切片标题里。
+#     评测集 20 条可答题里，正确切片余弦低于 0.20 阈值的有 5 条：
+#       #11 Capucines 0.030 / #12 Neverfull 0.082 / #13 Speedy 0.040
+#       #16 0.132 / #19 0.164 —— 前 3 条是「专名 + 属性」问法，专名通道能救回。
+#     而 4 条覆盖外题（明星同款 / 数字人民币 / 集团营收…）没有任何 df<=15 的
+#     拉丁 token（唯一疑似 'lv' 的 df=26 被排除），所以专名通道对它们完全不触发。
+#
+# RRF（Reciprocal Rank Fusion）融合参数。
+#
+# 为什么用 RRF 而不是分数加权：
+#     三条通道的分数量纲完全不同——余弦相似度在 0-1，BM25 无上界（实测 10+），
+#     专名强度又是 IDF 量级。直接加权必须先归一化，而归一化的尺度依赖当前查询
+#     的分数分布，同一个权重对不同 query 含义不同。
+#     RRF 只看**排名**：score = Σ w_i/(k + rank_i)，天然免疫量纲差异。
+#     k=60 是原论文的经验值。
+RRF_K = 60
+
+# 各通道在 RRF 里的权重。专名权重最高：它是「用户明确点名」的信号，
+# 比「字面像」和「词多」都强。
+RRF_W_VECTOR = 1.0
+RRF_W_STRONG = 1.5
+RRF_W_LEXICAL = 1.0
+
+# 向量通道取多少条候选。取 56 是为了拿到完整排名：正确切片的向量名次
+# 最差到第 47，而准入判断要基于「全量排名里的真实名次」。
+VECTOR_CANDIDATES = 56
+
+# 专名通道取多少条候选（专名命中本身很精确，取 8 足够）。
+STRONG_CANDIDATES = 8
+
+# 词法通道取多少条（只用于给池内切片改名次）。
+LEXICAL_CANDIDATES = 32
+
+# 融合后取多少条返回。
+FUSE_CANDIDATES = 8
+
+
+def _rrf_fuse(
+    vector_hits: list[dict],
+    strong_hits: list[dict],
+    lexical_hits: list[dict],
+    top_k: int,
+) -> list[dict]:
+    """把三路召回按 RRF 融合，返回带 "score" 的命中列表。
+
+    排序用 RRF 分（rrf_score，只看排名，免疫量纲差异）；
+    对外暴露的 score 仍是**相似度**口径（余弦），且**跨通道可比**，因为：
+      - build_reference_block 会把它显示成"相关度 0.03"给教练看，
+        RRF 分那个量级没法解读；
+      - search_multi 用它比较同一 query 下不同切片的强弱。
+
+    绝对不能用 BM25 分当 score：实测 BM25 最高 38.81、余弦最高 0.40，
+    混在一起会让"相关度 38.81"这种没法解读的数字显示给教练。
+    BM25 强度单独放在 lexical_score 里，只用于排序。
+
+    注意专名通道放行的切片余弦可能只有 0.03，这个数字看起来"很低"，
+    但它是**精确命中**（用户点名了 Capucines，系统找到了 Capucines 的
+    正式章节），不是"勉强相关"。真正要表达强弱的是 rrf_score。
+    """
+    pool: dict[str, dict] = {}
+    # 余弦映射：score 统一取余弦，与通道无关，因此跨切片可比。
+    # 词法通道的命中已被限制在准入集合内，所以余弦一定查得到。
+    cos_by_id: dict[str, float] = {}
+    for h in list(vector_hits) + list(strong_hits):
+        cos_by_id[h["id"]] = max(cos_by_id.get(h["id"], 0.0), h.get("score", 0.0))
+    channels = (
+        (vector_hits, RRF_W_VECTOR, "vector"),
+        (strong_hits, RRF_W_STRONG, "strong"),
+        (lexical_hits, RRF_W_LEXICAL, "lexical"),
+    )
+    for hits, weight, tag in channels:
+        for rank, hit in enumerate(hits, start=1):
+            key = hit["id"]
+            cur = pool.get(key)
+            if cur is None:
+                cur = {
+                    "id": key,
+                    "heading": hit.get("heading") or "",
+                    "source": hit.get("source") or "",
+                    "category": hit.get("category") or "",
+                    "content": hit.get("content") or "",
+                    "score": 0.0,
+                    "rrf_score": 0.0,
+                    "vector_rank": 0,
+                    "strong_rank": 0,
+                    "lexical_rank": 0,
+                    "strong_terms": [],
+                }
+                pool[key] = cur
+            cur["rrf_score"] += weight / (RRF_K + rank)
+            # score 统一为余弦（跨切片可比），BM25 强度不参与。
+            cur["score"] = cos_by_id.get(key, cur["score"])
+            if tag == "vector" and not cur["vector_rank"]:
+                cur["vector_rank"] = rank
+            elif tag == "strong" and not cur["strong_rank"]:
+                cur["strong_rank"] = rank
+                cur["strong_terms"] = hit.get("lexical_terms") or []
+            elif tag == "lexical" and not cur["lexical_rank"]:
+                cur["lexical_rank"] = rank
+    fused = sorted(pool.values(), key=lambda x: -x["rrf_score"])
+    return fused[:top_k]
+
 
 def search(query: str, top_k: int = DEFAULT_TOP_K, min_score: float | None = None) -> list[dict]:
-    """检索并过滤，返回按相似度降序的命中列表。"""
+    """检索并过滤，返回按相关度排序的命中列表。
+
+    准入（哪些切片允许进 prompt）由**两条**通道把守：
+      1. 向量通道：余弦 >= threshold
+      2. 专名通道：查询点名的专名出现在切片标题里（详见文件头说明）
+
+    词法通道（BM25）只负责给**已经在池里**的切片排名次，
+    它没有准入权——否则覆盖外问题的漏放会从 0/4 涨到 4/4。
+    """
     if not query or not query.strip():
         return []
     threshold = MIN_SCORE if min_score is None else min_score
-    hits = db.vector_search(query.strip(), n_results=max(top_k, 1))
+    q = query.strip()
 
+    # 1) 向量通道：过阈值才准入
+    vector_hits = _to_hits(
+        db.vector_search(q, n_results=VECTOR_CANDIDATES), threshold
+    )
+    # 2) 专名通道：命中「标题含专名」的切片直接准入，绕过余弦阈值
+    strong_hits = _to_hits(
+        db.strong_search(q, n_results=STRONG_CANDIDATES), -1.0, channel="strong"
+    )
+    # 3) 词法通道：不过阈值，也不准入，只用于给池内切片改名次
+    lexical_hits = _to_hits(
+        db.lexical_search(q, n_results=LEXICAL_CANDIDATES), -1.0
+    )
+
+    # 准入集合 = 向量过阈值的 ∪ 专名命中的
+    admitted_ids = {h["id"] for h in vector_hits} | {h["id"] for h in strong_hits}
+    if not admitted_ids:
+        return []
+    # 词法通道只保留池内切片（不给准入权）
+    lexical_hits = [h for h in lexical_hits if h["id"] in admitted_ids]
+
+    if not vector_hits and not strong_hits:
+        return []
+
+    return _rrf_fuse(vector_hits, strong_hits, lexical_hits, top_k)
+
+
+def _to_hits(raw: list[dict], threshold: float, channel: str = "vector") -> list[dict]:
+    """把 db 层返回的原始命中转成带 score 的结构，并按阈值过滤。
+
+    向量通道的 score 是余弦相似度（1 - distance）。
+    专名通道同样带 distance，score 也是余弦（见 vector_index.search_strong）。
+
+    词法通道没有 distance，它的 score 是**绝对 BM25 分**
+    （vector_index 不再归一化）——它不是相似度，只是"词法命中强度"。
+    融合时取最大值只用于**排序**，阈值只作用于向量通道。
+
+    专名通道的余弦天然很低（用户点名一个专名，其余词会稀释向量），
+    所以它按**专名命中强度**排序，不能按余弦排序——
+    否则最强的那条专名命中会被自己的低余弦挤到后面。
+    """
     filtered: list[dict] = []
-    for h in hits:
+    for h in raw:
         md = h.get("metadata") or {}
-        # Chroma cosine space: distance = 1 - cos_sim
-        score = 1.0 - float(h.get("distance") or 0.0)
-        if score < threshold:
-            continue
+        if "lexical_score" in h:
+            if "distance" in h:
+                # 专名通道：既有余弦相似度，也有 BM25 强度。
+                # 对外统一用余弦（score），BM25 强度留在 lexical_score 里。
+                score = 1.0 - float(h.get("distance") or 0.0)
+            else:
+                score = float(h["lexical_score"])
+        else:
+            score = 1.0 - float(h.get("distance") or 0.0)
+            if score < threshold:
+                continue
         filtered.append({
             "id": h.get("id", ""),
             "heading": md.get("heading_path") or md.get("title") or "",
@@ -61,9 +236,15 @@ def search(query: str, top_k: int = DEFAULT_TOP_K, min_score: float | None = Non
             "category": md.get("category") or "",
             "content": h.get("document") or "",
             "score": round(score, 4),
+            "lexical_score": h.get("lexical_score"),
+            "lexical_terms": h.get("lexical_terms") or [],
         })
-    filtered.sort(key=lambda x: x["score"], reverse=True)
-    return filtered[:top_k]
+    if channel == "strong":
+        filtered.sort(key=lambda x: (x.get("lexical_score") or 0.0), reverse=True)
+    else:
+        filtered.sort(key=lambda x: x["score"], reverse=True)
+    return filtered
+
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -112,9 +293,15 @@ def search_multi(queries: list[str], top_k: int = DEFAULT_TOP_K,
     for q in queries:
         for hit in search(q, top_k=top_k, min_score=threshold):
             old = merged.get(hit["id"])
-            if old is None or hit["score"] > old["score"]:
+            # 比较用 RRF 分：score 是相似度，两条 query 的相似度尺度
+            # 不同，直接比大小没有意义。
+            if old is None or hit.get("rrf_score", 0.0) > old.get("rrf_score", 0.0):
                 merged[hit["id"]] = {**hit, "matched_query": q}
-    hits = sorted(merged.values(), key=lambda x: x["score"], reverse=True)
+    hits = sorted(
+        merged.values(),
+        key=lambda x: x.get("rrf_score", 0.0),
+        reverse=True,
+    )
     return hits[:top_k]
 
 

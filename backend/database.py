@@ -425,6 +425,30 @@ def vector_search_by_embedding(embedding: list[float], n_results: int = 5) -> li
     return vector_index.search_by_embedding(embedding, n_results=n_results)
 
 
+def lexical_search(query: str, n_results: int = 5) -> list[dict]:
+    """词法检索（BM25）。与 vector_search 同结构，供混合召回融合用。
+
+    为什么要有这条通道：向量通道是字符 n-gram 哈希向量，不是语义模型，
+    专有名词（Capucines / Neverfull / Speedy）这类判别力最强的词会被
+    整句稀释。实测纯向量在 20 条评测题上漏了 5 条，全是"产品名+属性"问法。
+    """
+    from . import vector_index
+
+    return vector_index.search_lexical(query, n_results=n_results)
+
+
+def strong_search(query: str, n_results: int = 8) -> list[dict]:
+    """专名检索（命中「标题含专名」的切片）。
+
+    与 lexical_search 的区别：BM25 是「词重合度」，这条是
+    「用户点名的东西在知识库里有没有对应的正式章节」——
+    语义更窄，所以才可以让它承担「绕过余弦阈值」的准入判断。
+    """
+    from . import vector_index
+
+    return vector_index.search_strong(query, n_results=n_results)
+
+
 def vector_stats() -> dict:
     """知识库统计：只查 MySQL，不加载任何向量索引。"""
     with get_conn() as conn:

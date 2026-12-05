@@ -190,18 +190,33 @@ class AgentLoop:
         tool_schemas = get_openai_schemas_from_defs(self._runtime_tools)
         max_iter = self._config.max_iterations
 
+        # 无工具场景走流式。
+        #
+        # 为什么：教练评价要生成一整篇长报告，非流式调用是一次性读完整
+        # 响应体，httpx 的 read timeout 命中就整次作废、SDK 再重试。
+        # 实测一次评价跑 4 次尝试、耗时 229s。流式下 read timeout 变成
+        # "两个 chunk 之间的空闲超时"，provider 持续吐 token 就不会超时。
+        no_tools = not tool_schemas
+
         for iteration in range(max_iter):
             messages = self._context_manager.build_messages(self._session, self._tool_ctx)
-            # 有工具调用时强制非流式，便于处理 tool_calls 结构
-            response = self._llm.chat_blocking(
-                messages=messages,
-                tools=tool_schemas if tool_schemas else None,
-            )
-            self._absorb_usage(getattr(response, "usage", None))
+            if no_tools:
+                response = self._llm.chat(
+                    messages=messages,
+                    tools=None,
+                    stream=True,
+                )
+            else:
+                # 有工具调用时强制非流式，便于处理 tool_calls 结构
+                response = self._llm.chat_blocking(
+                    messages=messages,
+                    tools=tool_schemas if tool_schemas else None,
+                )
 
             message = response.to_message()
+            self._absorb_usage(getattr(response, "usage", None))
 
-            if not response.has_tool_calls:
+            if not (tool_schemas and response.has_tool_calls):
                 # 最终回答：剥掉思考块再交付
                 clean, stats = strip_reasoning(response.content or "")
                 if stats.empty_after_strip:
@@ -273,12 +288,26 @@ class AgentLoop:
         tool_schemas = get_openai_schemas_from_defs(self._runtime_tools)
         max_iter = self._config.max_iterations
 
+        # 无工具场景（顾客模拟 / 教练评价）从第一轮起就流式。
+        #
+        # 为什么：原来只有**最后一轮**（iteration == max_iter-1）才强制流式，
+        # 而顾客/教练的 enabled_tools 是空表 → 真正给出答案的是第 0 轮，
+        # 它走的是 chat_blocking（非流式）。后果有两个：
+        #   1. token 一次性到达，前端拿到的是"整段话"而不是逐字流；
+        #   2. 非流式调用要把整个响应体一次读完，httpx 的 read timeout
+        #      命中就整次作废——provider 生成慢时 socket 长时间无数据，
+        #      60s 空闲超时会砍掉整轮对话，SDK 再重试。
+        # 实测这正是"一轮对话 150s+ / 评价跑 4 次尝试 229s"的根因。
+        #
+        # 流式下 read timeout 是"两个 chunk 之间的空闲超时"，provider
+        # 只要持续吐 token 就不会超时。
+        no_tools = not tool_schemas
+
         for iteration in range(max_iter):
-            is_last_possible = (iteration == max_iter - 1)
             messages = self._context_manager.build_messages(self._session, self._tool_ctx)
 
-            if is_last_possible:
-                # 最后一次迭代强制流式
+            if no_tools or iteration == max_iter - 1:
+                # 无工具时全程流式；有工具时最后一次迭代强制流式
                 response = self._llm.chat(
                     messages=messages,
                     tools=tool_schemas if tool_schemas else None,
@@ -289,9 +318,13 @@ class AgentLoop:
                     messages=messages,
                     tools=tool_schemas if tool_schemas else None,
                 )
-            self._absorb_usage(getattr(response, "usage", None))
 
-            if not response.has_tool_calls:
+            # 无工具时，provider 不会返回 tool_calls（压根没传 tools），
+            # 所以不必先查 has_tool_calls——那会触发整流消费，
+            # 把惰性流式退化成"读完再吐"，token 又变成一次性到达。
+            has_tool_calls = response.has_tool_calls if tool_schemas else False
+
+            if not has_tool_calls:
                 # 最终回答，流式输出。逐 token 过思考块过滤器：
                 # 标签可能被切在两个 token 里（"<thi" + "nk>"），所以必须
                 # 由同一个状态机跨 token 持有未决尾巴。
@@ -314,9 +347,13 @@ class AgentLoop:
                 message["content"] = clean or "".join(raw_parts)
                 self._session.messages.append(message)
                 self._absorb_stats(guard.stats)
+                # usage 必须放在流读完之后取：流式的 usage 在最后一个 chunk，
+                # 提前访问会把剩余流一次性读完。
+                self._absorb_usage(getattr(response, "usage", None))
                 return
 
             # 工具调用阶段（不流式）
+            self._absorb_usage(getattr(response, "usage", None))
             message = response.to_message()
             if message.get("content"):
                 cleaned, stats = strip_reasoning(str(message["content"]))

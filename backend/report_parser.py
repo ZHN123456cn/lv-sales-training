@@ -126,7 +126,7 @@ def _strip_numbering(text: str) -> str:
 def _field(text: str, label: str) -> str:
     """取字段值，兼容 `**问题**：值` 与 `**问题：值**` 两种写法。"""
     m = re.search(
-        rf"\*\*{label}\*\*\s*[：:]\s*(.+?)(?=\n\s*[-*]?\s*\*\*(?:问题|建议|示范话术)\*\*|$)",
+        rf"\*\*{label}\*\*\s*[：:]\s*(.+?)(?=\s*[-*]?\s*\*\*(?:问题|建议|示范话术)\*\*|$)",
         text,
         re.S,
     )
@@ -147,8 +147,29 @@ def _demo_field(text: str) -> str:
     return _clean(" ".join(quoted)) if quoted else _clean(block)
 
 
+def _body_text(text_after: str) -> str:
+    """加粗标题之后、建议/示范话术之前的正文。
+
+    还要切掉可能出现的第二个字段标签（`**问题**：`）：有些写法在加粗标题
+    之后又写一遍字段名，不切掉的话「问题：」两个字会混进正文里。
+    """
+    tail = re.split(r"\*\*问题\*\*", text_after)[-1]
+    tail = re.split(r"\*\*建议\*\*", tail)[0]
+    tail = re.split(r"\*\*示范话术\*\*", tail)[0]
+    return _clean(re.sub(r"^[\s：:*>-]+", "", tail))
+
+
 def _parse_item(raw: str) -> dict[str, str]:
-    """单个条目 → {problem, detail, suggestion, demo, severity}。"""
+    """单个条目 → {problem, detail, suggestion, demo, severity}。
+
+    实测同一条问题有两种写法，解析必须都认：
+      一、`1. **问题**：现象描述`      裸标签，描述跟在冒号后面
+      二、`1. **问题：问题标题**`      字段名写进加粗里，描述另起一行
+    两者的正文来源不同：前者取 `**问题**` 标签后的值，后者取加粗标题之后
+    建议/示范话术之前的正文行。取不到就把加粗标题本身留作正文——
+    **宁可 problem 与 detail 重复，也不要丢内容**：内容丢了，
+    引用原句（evidence_quotes）就取不到，报告只剩一个空壳。
+    """
     text = _strip_numbering(raw.strip()).strip()
 
     sev = ""
@@ -173,24 +194,15 @@ def _parse_item(raw: str) -> dict[str, str]:
     if title in _BARE_LABELS:
         title = ""
 
-    # 正文：有独立 `**问题**：` 段就用它；否则取标题之后的文字。
-    # `**问题：标题**` 这种写法里，字段值就是标题本身，正文在标题后面一段，
-    # 所以要再退回 text_after，否则 detail 会和 title 一模一样、引用原句也抓不到。
-    detail = _field(raw, "问题")
-    if _clean(detail).strip() == title:
-        detail = ""
-    if not detail:
-        # 先切掉「建议 / 示范话术」再清理格式：顺序反了会把 `**` 洗掉，
-        # 之后就再也切不动，建议与话术会整段混进问题描述里。
-        tail = re.split(r"\*\*建议\*\*", text_after)[0]
-        tail = re.split(r"\*\*示范话术\*\*", tail)[0]
-        detail = _clean(re.sub(r"^[\s：:]+", "", tail))
-
-    # 标题只是字段名时（`1. **问题**：开场缺少…`），那句话就是标题本身，
-    # 不再重复塞进 detail，否则两列存同一行文字，查询时还要去重。
-    if not title:
-        title = _clean(detail)[:60]
-        detail = ""
+    # 正文有两个来源：字段值（`**问题**：xxx` / `**问题：xxx**`）与加粗标题
+    # 之后的正文行。两者不一致时取正文行（更完整）；正文行缺失时保留字段值，
+    # 即便它等于标题也不丢——那样引用原句就抓不到了。
+    field_detail = _field(raw, "问题")
+    body = _body_text(text_after)
+    if body and body != field_detail:
+        detail = body
+    else:
+        detail = field_detail or body
 
     return {
         "problem": title,

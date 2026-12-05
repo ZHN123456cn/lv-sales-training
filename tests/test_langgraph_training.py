@@ -81,7 +81,9 @@ def test_training_graph_handoff_full_flow():
     assert "需求挖掘" in result["evaluation"]
     assert result["turns"] == 2
     # 总分校正被触发（reason 非空）
-    assert result["total_reconciled"] in ("fixed", "ok", "no_total", "partial", "out_of_range")
+    assert result["total_reconciled"] in (
+        "fixed", "ok", "derived", "no_total", "partial", "out_of_range",
+    )
 
 
 def test_training_graph_single_turn():

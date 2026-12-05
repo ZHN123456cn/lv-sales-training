@@ -222,15 +222,57 @@ class _BlockingLLMResponse(LLMResponse):
 
 class _StreamingLLMResponse(LLMResponse):
     """
-    流式响应：先收集完整内容，再暴露给调用方。
+    流式响应：**惰性**消费上游流。
     工具调用阶段会自动降级为阻塞（因为流式 tool_calls 需要拼接）。
+
+    为什么改成惰性：
+        原来是 __init__ 里 `list(stream)` 一次性把整个流读干净，
+        再交给调用方。那样虽然协议上是流式，**实际行为**和阻塞调用一样：
+          - token 全部缓冲完才吐给调用方 → 前端拿到的是整段话；
+          - 更糟的是，整段读完后才 parse，导致 `usage` / `has_tool_calls`
+            这些属性必须在读完之后才拿得到。
+        惰性消费后：
+          - stream_text() 逐 chunk 实时吐出，调用方（前端）能真流式；
+          - 上游每个 chunk 是一次独立的网络读，httpx 的 read timeout
+            变成"两个 chunk 之间的空闲超时"，而不是"整段响应的总时长"。
+            provider 生成慢但持续吐 token 时不会被砍断——这是消除
+            "重试 4 次、耗时 229s"的根本原因。
+        惰性不影响语义：content / tool_calls / to_message / usage
+        仍返回完整内容，只是需要时才把剩余流读完。
     """
 
     def __init__(self, stream: Any) -> None:
-        self._chunks: list[Any] = list(stream)
-        self._content, self._reasoning_content, self._raw_tool_calls = self._parse_chunks()
+        self._raw_stream = stream
+        self._chunks: list[Any] = []
+        self._consumed = False
+        self._parsed = False
+        self._content = ""
+        self._reasoning_content = ""
+        self._raw_tool_calls: list[dict[str, Any]] = []
         # 流式的 usage 只出现在最后一个 chunk（且需要 stream_options.include_usage）
         self._usage: dict[str, int] | None = None
+
+    def _consume_all(self) -> None:
+        """把剩余的上游流读完（幂等）。"""
+        if self._consumed:
+            return
+        # 先标记再读：防止读的过程中异常，导致下次进来又从头读一遍
+        # 已消费的上游流（上游流不可重放）。
+        self._consumed = True
+        try:
+            for chunk in self._raw_stream:
+                self._chunks.append(chunk)
+        finally:
+            # 中途异常也要把已收到的 chunk 解析出来，否则 content 变成空串，
+            # 上层会误以为"模型什么都没说"。
+            self._parse()
+
+    def _parse(self) -> None:
+        """从已收集的 chunk 解析内容（幂等）。"""
+        if self._parsed:
+            return
+        self._parsed = True
+        self._content, self._reasoning_content, self._raw_tool_calls = self._parse_chunks()
         for chunk in reversed(self._chunks):
             found = _extract_usage(getattr(chunk, "usage", None))
             if found is not None:
@@ -239,6 +281,7 @@ class _StreamingLLMResponse(LLMResponse):
 
     @property
     def usage(self) -> dict[str, int] | None:
+        self._consume_all()
         return self._usage
 
     def _parse_chunks(self) -> tuple[str, str, list[dict[str, Any]]]:
@@ -278,10 +321,12 @@ class _StreamingLLMResponse(LLMResponse):
 
     @property
     def content(self) -> str:
+        self._consume_all()
         return self._content
 
     @property
     def tool_calls(self) -> list[dict[str, Any]]:
+        self._consume_all()
         result = []
         for tc in self._raw_tool_calls:
             try:
@@ -296,13 +341,24 @@ class _StreamingLLMResponse(LLMResponse):
         return result
 
     def stream_text(self) -> Generator[str, None, None]:
-        """重放已收集的内容（逐 chunk yield）。"""
-        for chunk in self._chunks:
+        """逐 chunk 实时 yield 上游内容。"""
+        if self._consumed:
+            # 已经读完了，重放缓冲的内容
+            for chunk in self._chunks:
+                delta = chunk.choices[0].delta if chunk.choices else None
+                if delta and delta.content:
+                    yield delta.content
+            return
+        for chunk in self._raw_stream:
+            self._chunks.append(chunk)
             delta = chunk.choices[0].delta if chunk.choices else None
             if delta and delta.content:
                 yield delta.content
+        self._consumed = True
+        self._parse()
 
     def to_message(self) -> dict[str, Any]:
+        self._consume_all()
         msg: dict[str, Any] = {"role": "assistant"}
         if self._content:
             msg["content"] = self._content

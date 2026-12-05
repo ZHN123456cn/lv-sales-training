@@ -49,8 +49,26 @@ def test_consistent_report_is_untouched():
     assert text == ok
 
 
-def test_missing_total_is_left_alone():
+def test_missing_total_is_derived_from_dimensions():
+    """总分行整个缺失时，五维齐全就把总分派生出来。
+
+    实测报告 35 写全了五个维度却没写「### 综合得分」这一行，
+    结果 total_score 落库成 NULL、前端拿不到分数。五维之和是
+    可验证的派生值（不是猜），所以要补，而且要写回正文让下游正则能匹配。
+    """
     text = SAMPLE.replace("### 综合得分：24 / 50 分", "")
+    out, info = reconcile_report_total(text, DIMS)
+    assert info["reason"] == "derived"
+    assert info["computed"] == 20
+    assert "综合得分：20 / 50" in out
+    assert "总分按各维度之和派生" in out
+
+
+def test_missing_total_with_partial_dims_is_left_alone():
+    """维度不齐时不能补算——那会把缺项说成 0 分。"""
+    text = SAMPLE.replace("### 综合得分：24 / 50 分", "").replace(
+        "| 沟通表达 | 5/10 | 语言简洁 |\n", ""
+    )
     out, info = reconcile_report_total(text, DIMS)
     assert info["reason"] == "no_total"
     assert out == text

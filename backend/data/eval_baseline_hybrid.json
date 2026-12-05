@@ -1,0 +1,506 @@
+{
+  "tag": "hybrid-vector+strong+bm25-rrf",
+  "top_k": 5,
+  "answerable": 20,
+  "out_of_scope": 4,
+  "hit@1": 0.85,
+  "hit@3": 0.95,
+  "hit@5": 0.95,
+  "mrr": 0.8917,
+  "rows": [
+    {
+      "id": 1,
+      "type": "answerable",
+      "query": "客户说这个包太贵了，能不能便宜点",
+      "rank": 1,
+      "top1_score": 0.2323,
+      "top1_heading": "05 价值塑造与异议处理 > 5.1 处理\"太贵了\"",
+      "scores": [
+        0.2323,
+        0.2057,
+        0.2248,
+        0.1634,
+        0.1519
+      ],
+      "correct_score": 0.2323,
+      "expected": "05_价值塑造与异议处理 5.1"
+    },
+    {
+      "id": 2,
+      "type": "answerable",
+      "query": "客户说网上买更便宜，为什么要在门店买",
+      "rank": 1,
+      "top1_score": 0.2714,
+      "top1_heading": "05 价值塑造与异议处理 > 5.2 处理\"网上更便宜\"",
+      "scores": [
+        0.2714,
+        0.248,
+        0.1712,
+        0.1406,
+        0.1565
+      ],
+      "correct_score": 0.2714,
+      "expected": "05_价值塑造与异议处理 5.2"
+    },
+    {
+      "id": 3,
+      "type": "answerable",
+      "query": "客户说代购便宜很多，东西是一样的吗",
+      "rank": 1,
+      "top1_score": 0.282,
+      "top1_heading": "05 价值塑造与异议处理 > 5.3 处理\"代购更便宜\"",
+      "scores": [
+        0.282,
+        0.1886,
+        0.2231,
+        0.173,
+        0.1715
+      ],
+      "correct_score": 0.282,
+      "expected": "05_价值塑造与异议处理 5.3"
+    },
+    {
+      "id": 4,
+      "type": "answerable",
+      "query": "客户说隔壁品牌同样价位更好看",
+      "rank": 1,
+      "top1_score": 0.2601,
+      "top1_heading": "05 价值塑造与异议处理 > 5.4 处理\"其他品牌更便宜 / 更好\"",
+      "scores": [
+        0.2601,
+        0.1245,
+        0.1606,
+        0.1201,
+        0.1365
+      ],
+      "correct_score": 0.2601,
+      "expected": "05_价值塑造与异议处理 5.4"
+    },
+    {
+      "id": 5,
+      "type": "answerable",
+      "query": "客户说我再考虑考虑，先不买",
+      "rank": 1,
+      "top1_score": 0.3231,
+      "top1_heading": "05 价值塑造与异议处理 > 5.5 处理\"我再考虑一下 / 我再想想\"",
+      "scores": [
+        0.3231,
+        0.2119,
+        0.2038,
+        0.1382,
+        0.1215
+      ],
+      "correct_score": 0.3231,
+      "expected": "05_价值塑造与异议处理 5.5"
+    },
+    {
+      "id": 6,
+      "type": "answerable",
+      "query": "客户担心这个包不实用，装不了多少东西",
+      "rank": 1,
+      "top1_score": 0.3973,
+      "top1_heading": "05 价值塑造与异议处理 > 5.6 处理\"怕不实用\"",
+      "scores": [
+        0.3973,
+        0.3082,
+        0.2502,
+        0.198,
+        0.2519
+      ],
+      "correct_score": 0.3973,
+      "expected": "05_价值塑造与异议处理 5.6"
+    },
+    {
+      "id": 7,
+      "type": "answerable",
+      "query": "客户问老花会不会过时，过两年就不流行了",
+      "rank": 1,
+      "top1_score": 0.3971,
+      "top1_heading": "05 价值塑造与异议处理 > 5.7 处理\"怕过时\"",
+      "scores": [
+        0.3971,
+        0.1961,
+        0.1704,
+        0.1677,
+        0.2593
+      ],
+      "correct_score": 0.3971,
+      "expected": "05_价值塑造与异议处理 5.7"
+    },
+    {
+      "id": 8,
+      "type": "answerable",
+      "query": "客户想送人但怕送错了不合适",
+      "rank": 1,
+      "top1_score": 0.3086,
+      "top1_heading": "05 价值塑造与异议处理 > 5.8 处理\"怕送错\"",
+      "scores": [
+        0.3086,
+        0.2812,
+        0.1961,
+        0.2063,
+        0.1668
+      ],
+      "correct_score": 0.3086,
+      "expected": "05_价值塑造与异议处理 5.8"
+    },
+    {
+      "id": 9,
+      "type": "answerable",
+      "query": "Monogram 老花是什么来历，为什么这么经典",
+      "rank": 1,
+      "top1_score": 0.2037,
+      "top1_heading": "01 LV 品牌基础 > 1.2 Monogram 的故事与价值（1896，130 周年）",
+      "scores": [
+        0.2037,
+        0.1255,
+        0.1218,
+        0.1456,
+        0.1334
+      ],
+      "correct_score": 0.2037,
+      "expected": "01_LV品牌基础 1.2"
+    },
+    {
+      "id": 10,
+      "type": "answerable",
+      "query": "LV 是哪一年创立的，最初做什么",
+      "rank": 2,
+      "top1_score": 0.2947,
+      "top1_heading": "01 LV 品牌基础 > 1.2 Monogram 的故事与价值（1896，130 周年）",
+      "scores": [
+        0.2947,
+        0.2248,
+        0.2296,
+        0.1517,
+        0.1301
+      ],
+      "correct_score": 0.2248,
+      "expected": "01_LV品牌基础 1.1"
+    },
+    {
+      "id": 11,
+      "type": "answerable",
+      "query": "Capucines 这款包有什么特别之处",
+      "rank": 1,
+      "top1_score": 0.0304,
+      "top1_heading": "02 LV 产品基础 > 2.7 Capucines",
+      "scores": [
+        0.0304,
+        0.1357,
+        0.0956,
+        0.0969,
+        0.0903
+      ],
+      "correct_score": 0.0304,
+      "expected": "02_LV产品基础 2.7"
+    },
+    {
+      "id": 12,
+      "type": "answerable",
+      "query": "Neverfull 能不能装下笔记本电脑",
+      "rank": 1,
+      "top1_score": 0.0824,
+      "top1_heading": "02 LV 产品基础 > 2.5 Neverfull",
+      "scores": [
+        0.0824,
+        0.1127,
+        0.0955,
+        0.1052,
+        0.1057
+      ],
+      "correct_score": 0.0824,
+      "expected": "02_LV产品基础 2.5"
+    },
+    {
+      "id": 13,
+      "type": "answerable",
+      "query": "Speedy 都有哪些尺寸可以选",
+      "rank": 1,
+      "top1_score": 0.0404,
+      "top1_heading": "02 LV 产品基础 > 2.1 Speedy",
+      "scores": [
+        0.0404,
+        0.0357,
+        0.0878,
+        0.139,
+        0.0734
+      ],
+      "correct_score": 0.0404,
+      "expected": "02_LV产品基础 2.1"
+    },
+    {
+      "id": 14,
+      "type": "answerable",
+      "query": "客户进店第一句话应该怎么迎宾",
+      "rank": 1,
+      "top1_score": 0.2954,
+      "top1_heading": "03 门店服务礼仪 > 3.1 迎宾",
+      "scores": [
+        0.2954,
+        0.1624,
+        0.222,
+        0.1435,
+        0.1862
+      ],
+      "correct_score": 0.2954,
+      "expected": "03_门店服务礼仪 3.1"
+    },
+    {
+      "id": 15,
+      "type": "answerable",
+      "query": "客户说我自己先随便看看，我要不要跟着",
+      "rank": 1,
+      "top1_score": 0.3468,
+      "top1_heading": "03 门店服务礼仪 > 3.2 保持距离感",
+      "scores": [
+        0.3468,
+        0.2312,
+        0.2156,
+        0.2019,
+        0.2072
+      ],
+      "correct_score": 0.3468,
+      "expected": "03_门店服务礼仪 3.2"
+    },
+    {
+      "id": 16,
+      "type": "answerable",
+      "query": "客户想买给老婆当生日礼物，预算两万左右",
+      "rank": 0,
+      "top1_score": 0.2026,
+      "top1_heading": "04 需求挖掘 > 4.3 送礼场景识别",
+      "scores": [
+        0.2026,
+        0.1543,
+        0.2456,
+        0.1656,
+        0.1332
+      ],
+      "correct_score": 0.0,
+      "expected": "06_送礼推荐策略 6.2"
+    },
+    {
+      "id": 17,
+      "type": "answerable",
+      "query": "这个包可以刻字做个性化定制吗",
+      "rank": 1,
+      "top1_score": 0.373,
+      "top1_heading": "06 送礼推荐策略 > 6.5 个性化定制（事实准确性 + 风险提示核对）",
+      "scores": [
+        0.373,
+        0.1994,
+        0.1871,
+        0.204,
+        0.1797
+      ],
+      "correct_score": 0.373,
+      "expected": "06_送礼推荐策略 6.5"
+    },
+    {
+      "id": 18,
+      "type": "answerable",
+      "query": "有没有礼品包装服务，包装要加钱吗",
+      "rank": 1,
+      "top1_score": 0.357,
+      "top1_heading": "06 送礼推荐策略 > 6.4 礼品包装服务（事实准确性核对）",
+      "scores": [
+        0.357,
+        0.345,
+        0.2694,
+        0.3108,
+        0.2214
+      ],
+      "correct_score": 0.357,
+      "expected": "06_送礼推荐策略 6.4"
+    },
+    {
+      "id": 19,
+      "type": "answerable",
+      "query": "客户说平时上班通勤背，要能装日常东西",
+      "rank": 3,
+      "top1_score": 0.2281,
+      "top1_heading": "02 LV 产品基础 > 2.5 Neverfull",
+      "scores": [
+        0.2281,
+        0.1854,
+        0.1637,
+        0.1588,
+        0.1564
+      ],
+      "correct_score": 0.1637,
+      "expected": "04_需求挖掘 4.2"
+    },
+    {
+      "id": 20,
+      "type": "answerable",
+      "query": "客户不肯说预算，怎么自然地问出来",
+      "rank": 1,
+      "top1_score": 0.264,
+      "top1_heading": "04 需求挖掘 > 4.9 预算表达的处理",
+      "scores": [
+        0.264,
+        0.1906,
+        0.1413,
+        0.1467,
+        0.1379
+      ],
+      "correct_score": 0.264,
+      "expected": "04_需求挖掘 4.9"
+    },
+    {
+      "id": 21,
+      "type": "out_of_scope",
+      "query": "张艺兴同款是哪一款，多少钱",
+      "rank": 0,
+      "top1_score": 0.1532,
+      "top1_heading": "04 需求挖掘 > 4.2 自用场景识别",
+      "scores": [
+        0.1532,
+        0.1314,
+        0.0915,
+        0.0942,
+        0.1344
+      ],
+      "correct_score": 0.0,
+      "expected": "-"
+    },
+    {
+      "id": 22,
+      "type": "out_of_scope",
+      "query": "你们店里支持数字人民币支付吗",
+      "rank": 0,
+      "top1_score": 0.0888,
+      "top1_heading": "06 送礼推荐策略 > 6.5 个性化定制（事实准确性 + 风险提示核对）",
+      "scores": [
+        0.0888,
+        0.1089,
+        0.0883,
+        0.0506,
+        0.0564
+      ],
+      "correct_score": 0.0,
+      "expected": "-"
+    },
+    {
+      "id": 23,
+      "type": "out_of_scope",
+      "query": "你们这家店明天早上几点开门",
+      "rank": 0,
+      "top1_score": 0.0889,
+      "top1_heading": "07 优秀话术与不佳话术对照 > 7.4 价格 / 价值异议环节",
+      "scores": [
+        0.0889,
+        0.096,
+        0.0822,
+        0.0701,
+        0.0696
+      ],
+      "correct_score": 0.0,
+      "expected": "-"
+    },
+    {
+      "id": 24,
+      "type": "out_of_scope",
+      "query": "LV 去年的集团营收是多少",
+      "rank": 0,
+      "top1_score": 0.1259,
+      "top1_heading": "07 优秀话术与不佳话术对照 > 7.2 需求挖掘环节",
+      "scores": [
+        0.1259,
+        0.1799,
+        0.1223,
+        0.1608,
+        0.1341
+      ],
+      "correct_score": 0.0,
+      "expected": "-"
+    }
+  ],
+  "ans_scores": [
+    0.03,
+    0.04,
+    0.082,
+    0.203,
+    0.204,
+    0.228,
+    0.232,
+    0.26,
+    0.264,
+    0.271,
+    0.282,
+    0.295,
+    0.295,
+    0.309,
+    0.323,
+    0.347,
+    0.357,
+    0.373,
+    0.397,
+    0.397
+  ],
+  "oos_scores": [
+    0.089,
+    0.089,
+    0.126,
+    0.153
+  ],
+  "sweep": [
+    {
+      "threshold": 0.1,
+      "answerable_with_any_doc": 20,
+      "answerable_total": 20,
+      "correct_doc_kept": 19,
+      "oos_leaked": 3,
+      "oos_total": 4
+    },
+    {
+      "threshold": 0.15,
+      "answerable_with_any_doc": 20,
+      "answerable_total": 20,
+      "correct_doc_kept": 19,
+      "oos_leaked": 2,
+      "oos_total": 4
+    },
+    {
+      "threshold": 0.2,
+      "answerable_with_any_doc": 20,
+      "answerable_total": 20,
+      "correct_doc_kept": 18,
+      "oos_leaked": 0,
+      "oos_total": 4
+    },
+    {
+      "threshold": 0.25,
+      "answerable_with_any_doc": 17,
+      "answerable_total": 20,
+      "correct_doc_kept": 16,
+      "oos_leaked": 0,
+      "oos_total": 4
+    },
+    {
+      "threshold": 0.3,
+      "answerable_with_any_doc": 11,
+      "answerable_total": 20,
+      "correct_doc_kept": 11,
+      "oos_leaked": 0,
+      "oos_total": 4
+    },
+    {
+      "threshold": 0.35,
+      "answerable_with_any_doc": 8,
+      "answerable_total": 20,
+      "correct_doc_kept": 8,
+      "oos_leaked": 0,
+      "oos_total": 4
+    },
+    {
+      "threshold": 0.4,
+      "answerable_with_any_doc": 4,
+      "answerable_total": 20,
+      "correct_doc_kept": 4,
+      "oos_leaked": 0,
+      "oos_total": 4
+    }
+  ]
+}
