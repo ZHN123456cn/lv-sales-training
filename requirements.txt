@@ -34,6 +34,19 @@ python-multipart>=0.0.9
 # --- 数据层（MySQL）---
 pymysql>=1.1.0
 
+# --- 向量运算 ---
+# backend/vector_index.py 用 numpy 做 float32 向量与余弦相似度。
+# 之前这里漏了：开发机是 Anaconda，numpy 是环境自带的，本地 pytest 全绿；
+# CI 只装 requirements.txt，于是 collection 阶段直接
+# ModuleNotFoundError: No module named 'numpy'，
+# 整个单测 job 红在 import 上（实测 GitHub Actions run 第一次就是这么挂的）。
+# 和上面 langgraph 同理：本地有 ≠ 装了必须写进来。
+numpy>=1.26
+
+# --- 辅助脚本 ---
+# backend/scripts/live_db_check.py、e2e_after_fix.py 用 requests 直连后端做实机检查。
+requests>=2.31
+
 # chromadb 已移除：其 Rust 绑定在本机 Python 3.12 上新建空库即段错误，
 # 知识库改为 MySQL rag_chunks + 内存精确余弦（backend/vector_index.py）。
 # 如需回切，再单独安装并先验证 add/query 不崩，见 data/_archive/README.md。

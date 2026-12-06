@@ -36,3 +36,11 @@ data/db_view.html
 
 # 本地 UI 截图（排查用，不入库）
 .screenshots/
+
+# 教练方法论的原始出处。它以前是以子模块（gitlink 160000）挂在仓库里的，
+# 但仓库里没有 .gitmodules——指向悬空，git 无法解析：
+#   fatal: No url found for submodule path 'project_class_all_ragplus' in .gitmodules
+# GitHub Actions 的 checkout 与 Pages 构建都会因此以 exit code 128 失败。
+# 这 3 篇文档已 vendor 进 backend/data/general/，品牌 7 篇本来就在
+# luxury_sales/ 里，删掉 gitlink 不丢任何入库内容。
+project_class_all_ragplus/

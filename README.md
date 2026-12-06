@@ -77,7 +77,8 @@ python run_frontend.py     # 前端
 ├── backend/            # FastAPI 后端
 ├── frontend/           # Vue 3 前端
 ├── clientmcp/ servermcp/# MCP 客户端 / 服务端示例
-├── project_class_all_ragplus/  # RAG 4 路检索 + RRF
+├── luxury_sales/       # 品牌知识源（7 篇 markdown，入库切片）
+├── backend/data/general/ # 教练方法论 3 篇（已 vendor 进仓库）
 ├── workspace/          # 知识库（LV / 销售 / 评分标准）
 ├── tests/              # 自动化测试套件
 ├── .sessions/          # 真实会话记录（gitignore，本地留存）
