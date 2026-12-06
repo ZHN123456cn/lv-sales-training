@@ -12,6 +12,27 @@ on:
   workflow_dispatch:
 
 jobs:
+  check_secrets:
+    name: 检查是否配置了 LLM key
+    runs-on: ubuntu-latest
+    outputs:
+      has_key: ${{ steps.check.outputs.has_key }}
+    steps:
+      # 为什么不能直接在 e2e job 上写 `if: secrets.AGENT_API_KEY != ''`：
+      # `jobs.<job_id>.if` 的可用上下文只有 github / needs / vars / inputs，
+      # **没有 secrets**。写了整个工作流文件会校验失败，一个 job 都起不来
+      # （实测：4 次 push 全部 0 job 秒挂）。所以改成先用 job 级 env
+      # 把 key 读进来，再把判断结果作为 output 传给 e2e。
+      - id: check
+        env:
+          KEY: ${{ secrets.AGENT_API_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo "has_key=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_key=false" >> "$GITHUB_OUTPUT"
+          fi
+
   unit:
     name: 单元测试 + 前端构建
     runs-on: ubuntu-latest
@@ -72,10 +93,10 @@ jobs:
   e2e:
     name: 浏览器端到端（自动结束会话）
     runs-on: ubuntu-latest
-    needs: unit
+    needs: [unit, check_secrets]
     # 没有 LLM key 就没有意义；用 secrets 的存在与否做条件，
     # 免得仓库里的 key 过期导致整条流水线变红。
-    if: ${{ github.event_name == 'workflow_dispatch' || secrets.AGENT_API_KEY != '' }}
+    if: ${{ needs.check_secrets.outputs.has_key == 'true' }}
     env:
       MYSQL_HOST: 127.0.0.1
       MYSQL_PORT: "3306"
