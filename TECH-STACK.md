@@ -1,7 +1,7 @@
 # 技术栈清单（LV 门店销售培训系统）
 
 > 事实来源：当前仓库代码 + 运行时数据库，非设计稿。行数、数字均为实测。
-> 生成时间：2026-12-06（优化轮次 3 后修订）· 基线提交 `40651e4` + 三轮优化
+> 生成时间：2026-12-06（优化轮次 4 后修订）· 基线提交 `40651e4` + 四轮优化
 
 ## 一、这个系统是什么
 
@@ -19,8 +19,8 @@
 三个价值：**可重复**（同一场景练多少遍都行）、**可量化**（五维分数而非"感觉还行"）、
 **可追溯**（报告里每句示范话术对应哪条知识库切片）。
 
-代码规模：`agent/` 20 文件 5839 行 · `backend/` 40 文件 7369 行 ·
-`frontend/src` 13 文件 3655 行 · `tests/` 35 文件 6077 行。
+代码规模：`agent/` 20 文件 5839 行 · `backend/` 41 文件 7412 行 ·
+`frontend/src` 13 文件 3655 行 · `tests/` 36 文件 6172 行。
 
 ---
 
@@ -38,7 +38,7 @@
 | 知识检索 | 哈希向量 + 内存精确余弦 + 多路召回 | 见第四节 | 教练点评必须有品牌依据，不能是模型编的 |
 | 持久化 | MySQL 8.0 七张表 + `.sessions` JSON 双写 | `sessions.agent_session_id` 桥接两边 | JSON 给 agent 运行时读；MySQL 给业务查——成长曲线一条 SQL |
 | 报告结构化 | `report_parser.py` 345 行 | 兼容三代报告写法，解析五维分 / 亮点 / 待改进 / 引用原句 / 示范话术 / 总结 | 报告措辞每次都不一样，统计不能押在模型的语气上 |
-| 工程 | pytest | 35 个测试文件，349 passed；含真实路由 + 假 AgentLoop 的端到端断言 | 防"改 A 坏 B"，也防测试只断言字符串存在 |
+| 工程 | pytest | 36 个测试文件，355 passed；含真实路由 + 假 AgentLoop 的端到端断言 | 防"改 A 坏 B"，也防测试只断言字符串存在 |
 
 ---
 
@@ -706,3 +706,70 @@ report_id=44 的 12 条**逐条核对全部命中 transcript**。
   本轮新增的 20 轮全部有值，说明**模型遵从率本身不低**，缺口集中在历史数据。
 - **存量报告的引用原句未回溯清洗**：库里 43 条报告里，早于本轮的仍带转述。
   复用路径会临时过滤，但库里存的还是旧的——要彻底干净得跑一次回填脚本。
+
+---
+
+## 十四、优化轮次 4：SPA 回退吞掉 API 404
+
+### 14.1 问题是怎么被发现的
+
+重启后端做冒烟验证时，用 `GET /api/knowledge/search?query=...` 去探检索接口，
+拿回来的是一整页 `<!DOCTYPE html>`——因为这个接口是 **POST**。
+顺藤摸下去，发现后端所有没匹配上的路径都会落到这条路由：
+
+```python
+@app.get("/{full_path:path}")
+async def serve_frontend(full_path: str):
+    return FileResponse(_frontend_dist / "index.html")
+```
+
+FastAPI 的路由是按注册顺序匹配的。`/api/knowledge/search` 注册了但方法是 POST，
+用 GET 调它属于"路径匹配、方法不匹配"，Starlette 会继续往后找，找到这条
+全匹配回退——于是返回 **HTTP 200 + index.html**。
+
+两种情况都中招：
+
+| 情况 | 以前 | 现在 |
+|---|---|---|
+| URL 拼错（`/api/traine`） | 200 + HTML | 404 + JSON |
+| 方法用错（GET 调 POST 接口） | 200 + HTML | 404 + JSON |
+
+危害不在于多返回了一页 HTML，而在于**它把错因藏起来了**：前端拿到 HTML，
+`res.json()` 抛 `Unexpected token '<'`，第一反应是"后端崩了/返回格式不对"，
+而真正的原因是"你 URL 少写了一个字母"或"这接口只能用 POST"。这种错在
+项目变大后极难定位。
+
+### 14.2 修法
+
+`backend/spa.py`（新文件）把 SPA 挂载抽成 `register_spa(app, dist_dir)`，
+回退里加一条 API 短路：
+
+```python
+if full_path.startswith("api/"):
+    return JSONResponse(status_code=404, content={"detail": f"接口不存在：/{full_path}"})
+```
+
+**为什么抽成独立模块**：CI 的单元测试 job 跑在 `npm run build` **之前**，
+那时 `frontend/dist` 还不存在，`backend/main.py` 里的挂载分支根本不执行——
+挂在构建步骤之后的断言等于没验证。抽成函数后，测试自己造一个临时 dist
+目录即可覆盖，`register_spa` 在 dist 不存在时返回 `False` 而不是抛异常。
+
+### 14.3 实测
+
+**实机（后端 8010，已重启加载新代码）**：
+
+| 请求 | 结果 |
+|---|---|
+| `GET /api/nope` | **404** JSON |
+| `GET /api/knowledge/search?query=x`（方法错） | **404** JSON |
+| `GET /report/123`（前端路由） | 200 text/html（index.html） |
+| `GET /` | 200 text/html |
+| `GET /assets/index-DVwmrtVe.js` | 200 text/javascript |
+| `GET /api/health` | 200 application/json |
+| `GET /api/trainees/classes` | 200 application/json |
+
+**单元测试**：新增 `tests/test_spa_fallback.py`，6 例覆盖
+「拼错 API → 404 JSON」「方法用错 → 404 JSON」「正常 POST 仍 200」
+「前端路由仍回 index.html」「静态资源仍可取」「dist 不存在不挂载」。
+
+**全量**：`pytest -q` → **355 passed / 1 deselected**（36 个测试文件）。

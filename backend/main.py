@@ -17,12 +17,11 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
 
 from . import single_instance
 from .core.agent_manager import AgentManager
 from .routers import agents, chat, knowledge, sessions, tools, trainees, training
+from .spa import register_spa
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
@@ -139,14 +138,4 @@ async def health_knowledge():
 # 生产环境：挂载前端静态文件（frontend/dist）
 # ---------------------------------------------------------------------------
 _frontend_dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
-if _frontend_dist.is_dir():
-    app.mount("/assets", StaticFiles(directory=_frontend_dist / "assets"), name="assets")
-
-    @app.get("/{full_path:path}")
-    async def serve_frontend(full_path: str):
-        """SPA 回退：所有非 API 路由返回 index.html。"""
-        # API 路由不走这里（已被前面的路由匹配）
-        file_path = _frontend_dist / full_path
-        if full_path and file_path.is_file():
-            return FileResponse(file_path)
-        return FileResponse(_frontend_dist / "index.html")
+register_spa(app, _frontend_dist)
