@@ -300,3 +300,46 @@ def parse_report(md: str) -> dict[str, Any]:
         "rewrite_suggestions": demos,
         "growth_summary": summary,
     }
+
+
+# 归一化：只用于比对，不改变展示内容。
+_PUNCT = re.compile(
+    r"[\s\u3002\uff0c\uff01\uff1f\u3001\uff1b\uff1a"
+    r"\u201c\u201d\u2018\u2019\uff08\uff09"
+    r"\u300a\u300b\u3010\u3011\[\]\.,!\;:\"'~\u2026\u2014-]+"
+)
+
+
+def _norm_for_match(text: str) -> str:
+    return _PUNCT.sub("", text or "")
+
+
+def filter_quotes_to_transcript(
+    quotes: list[str], utterances: list[str]
+) -> list[str]:
+    """把引用原句收敛到"对话里真出现过的句子"。
+
+    为什么需要这一层：
+        引用原句是从报告正文的引号里抓的，而报告正文的引号不只装学员/
+        顾客说过的话——教练在「问题描述」里也会**转述**顾客说过的话，
+        比如「经典、耐看、装电脑、通勤背也舒服」是教练的概括，
+        不是任何一方说过的原句。混进「教练引用的原话」会让学员
+        以为自己说过这句话，溯源就失真了。
+
+    判定口径（只有一条，但可验证）：
+        去掉标点与空白后，这句话必须是某一轮对话原文的子串。
+        教练的转述会引入新词（"经典""耐看"），必然对不上，原样剔除。
+
+    全都过滤光时返回空列表而不是退回原列表：
+        返回原列表等于把"可能是转述"的东西又标成"原话"，
+        宁可这一块不显示，也不能给学员看错的证据。
+    """
+    transcript = _norm_for_match(" ".join(u for u in utterances if u))
+    if not transcript:
+        return []
+    out: list[str] = []
+    for q in quotes:
+        nq = _norm_for_match(q)
+        if nq and nq in transcript and q not in out:
+            out.append(q)
+    return out

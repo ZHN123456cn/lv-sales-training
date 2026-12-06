@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse
 
 from . import single_instance
 from .core.agent_manager import AgentManager
-from .routers import agents, chat, knowledge, sessions, tools, training
+from .routers import agents, chat, knowledge, sessions, tools, trainees, training
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
@@ -81,6 +81,7 @@ app.include_router(agents.router)
 app.include_router(tools.router)
 app.include_router(training.router)
 app.include_router(knowledge.router)
+app.include_router(trainees.router)
 
 
 @app.get("/api/health")

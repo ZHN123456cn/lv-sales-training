@@ -16,11 +16,12 @@ import DemoHome from './components/DemoHome.vue'
 import EvaluationReport from './components/EvaluationReport.vue'
 import ChatMessage from './components/ChatMessage.vue'
 import ChatInput from './components/ChatInput.vue'
+import TraineeList from './components/TraineeList.vue'
 import { trainingApi, healthApi, sessionApi } from './api'
 import { streamChat } from './api/sse'
 
 // ----- 流程阶段 -----
-const stage = ref('welcome')  // welcome | student_info | scenario_select | practicing | evaluation
+const stage = ref('welcome')  // welcome | student_info | scenario_select | practicing | evaluation | trainees
 const connected = ref(false)
 
 // ----- 培训数据 -----
@@ -51,6 +52,9 @@ const dbVerify = ref(null)
 // 由后端 report_parser 从 markdown 里解出来，这里只负责展示，不自己再解析一遍：
 // 两处解析必然出现两种口径，学员看到的分数和库里存的分数就会对不上。
 const reportStructured = ref(null)
+// 本次评价引用的知识库切片（后端 retrieval hits）。展示出来是为了让
+// "教练凭什么这么打分"有据可查，而不是只有一段结论。
+const reportCitations = ref([])
 // true = 这一场此前已经评过，本次返回的是同一份报告。
 // 后端不再重复跑模型、也不再写第二份报告，这里如实告诉用户。
 const reportReused = ref(false)
@@ -330,6 +334,7 @@ async function runEvaluation() {
   evaluationLoading.value = true
   evaluation.value = ''
   reportStructured.value = null
+  reportCitations.value = []
   reportReused.value = false
   stage.value = 'evaluation'
   evalProgress.value = null
@@ -345,6 +350,7 @@ async function runEvaluation() {
     })
     evaluation.value = data.evaluation
     reportStructured.value = data.report_structured || null
+    reportCitations.value = data.citations || []
     reportReused.value = data.reused === true
     if (data.db_warning) console.warn('教练报告落库失败:', data.db_warning)
     if (data.db_report_id) console.info('报告已落库 ID:', data.db_report_id)
@@ -388,6 +394,7 @@ function restartTraining() {
   evaluation.value = ''
   dbVerify.value = null
   reportStructured.value = null
+  reportCitations.value = []
   reportReused.value = false
   error.value = null
   autoEndNotice.value = ''
@@ -468,7 +475,10 @@ const headerTitle = computed(() => {
       </div>
 
       <!-- ===== Welcome 阶段 ===== -->
-      <DemoHome v-if="stage === 'welcome'" @start="goStudentInfo" />
+      <DemoHome v-if="stage === 'welcome'" @start="goStudentInfo" @records="stage = 'trainees'" />
+
+      <!-- ===== 学员记录 ===== -->
+      <TraineeList v-else-if="stage === 'trainees'" @back="stage = 'welcome'" />
 
       <!-- ===== 学生信息阶段 ===== -->
       <StudentInfoForm
@@ -517,6 +527,7 @@ const headerTitle = computed(() => {
         :eval-progress="evalProgress"
         :db-verify="dbVerify"
         :report-structured="reportStructured"
+        :citations="reportCitations"
         :reused="reportReused"
         @restart="restartTraining"
         @back="stage = 'practicing'"

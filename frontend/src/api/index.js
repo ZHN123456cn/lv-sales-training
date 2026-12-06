@@ -102,6 +102,19 @@ export const knowledgeApi = {
     }),
 }
 
+// ----- Trainees -----
+export const traineeApi = {
+  // 学员列表（含场次/报告数/最近得分），支持按班级与关键字筛选
+  list: ({ className = '', keyword = '', limit = 200 } = {}) => {
+    const qs = new URLSearchParams()
+    if (className) qs.set('class_name', className)
+    if (keyword) qs.set('keyword', keyword)
+    qs.set('limit', String(limit))
+    return request(`/trainees?${qs.toString()}`)
+  },
+  classes: () => request('/trainees/classes'),
+}
+
 // ----- Health -----
 export const healthApi = {
   check: () => request('/health'),

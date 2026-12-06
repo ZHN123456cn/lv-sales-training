@@ -19,6 +19,9 @@ const props = defineProps({
   // 后端 report_parser.parse_report() 的结果。null = 没解析出来或接口没回传，
   // 与"解析出来但是空"要区分开，所以不默认成 {}。
   reportStructured: { type: Object, default: null },
+  // 本次评价引用的知识库切片（后端 retrieval["hits"]）。
+  // 复用旧报告时由后端从库里回读，同样有值。
+  citations: { type: Array, default: () => [] },
   // true = 这一场此前已经评过，本次返回的是同一份报告（后端未重复跑模型、
   // 未重复入库）。用户重复点"结束演练"时会走到这里。
   reused: { type: Boolean, default: false },
@@ -36,9 +39,28 @@ const stageList = [
   { key: 'saving', label: '写入数据库' },
 ]
 
-const stageIndex = computed(
-  () => stageList.findIndex((s) => s.key === props.evalProgress?.stage),
-)
+// 后端现在返回完整阶段时间线（stages: [{stage,label,at,duration}]）。
+// 优化前只给"当前阶段"，而前端 1.5s 轮询一次、retrieving/parsing/saving
+// 都在 1s 内走完，进度条就永远停在"生成报告"，用户分不清是在算还是卡死。
+//
+// 顺带修掉一个真 bug：旧模板写的是 `stageIndex > s.index`，但 stageList
+// 里根本没有 index 字段，所以"已完成"样式永远点不亮。
+const stageRows = computed(() => {
+  const history = props.evalProgress?.stages || []
+  const byStage = new Map(history.map((h) => [h.stage, h]))
+  const current = props.evalProgress?.stage
+  return stageList.map((s) => {
+    const hit = byStage.get(s.key)
+    return {
+      key: s.key,
+      label: s.label,
+      // 进入过且不是当前阶段 = 已完成
+      done: Boolean(hit) && s.key !== current,
+      active: s.key === current,
+      duration: hit?.duration ?? null,
+    }
+  })
+})
 
 /** 过滤 think 标签 */
 const displayEvaluation = computed(() => {
@@ -75,10 +97,32 @@ const dimensionSum = computed(() =>
   dimensionBars.value.reduce((s, d) => s + d.score, 0)
 )
 
-/** 待改进条目：报告正文里已经写了，这里只取标题做速览 */
-const weaknessTitles = computed(() => {
+// 亮点：标题 + 详情。详情是"教练为什么这么判"的唯一来源，
+// 只显示标题等于让学员自己猜。
+const strengthRows = computed(() => {
+  const list = props.reportStructured?.strengths
+  return Array.isArray(list) ? list.filter((s) => s && (s.title || s.detail)) : []
+})
+
+// 待改进：问题 + 详情 + 建议。三段缺一不可——只有问题等于差评，
+// 没有建议等于让学员自己想办法。
+const weaknessRows = computed(() => {
   const list = props.reportStructured?.weaknesses
-  return Array.isArray(list) ? list.slice(0, 5) : []
+  return Array.isArray(list)
+    ? list.filter((w) => w && (w.problem || w.title || w.detail))
+    : []
+})
+
+// 教练引用了学员的原话：学员能对上号才叫"证据"。
+const evidenceQuotes = computed(() => {
+  const list = props.reportStructured?.evidence_quotes
+  return Array.isArray(list) ? list.filter((q) => typeof q === 'string' && q.trim()) : []
+})
+
+// 示范话术：教练改写后的正确说法。
+const rewriteSuggestions = computed(() => {
+  const list = props.reportStructured?.rewrite_suggestions
+  return Array.isArray(list) ? list.filter((s) => typeof s === 'string' && s.trim()) : []
 })
 </script>
 
@@ -104,14 +148,17 @@ const weaknessTitles = computed(() => {
         <!-- 阶段条：让"在算"和"卡死"能被区分开 -->
         <ol v-if="evalProgress" class="eval-stages">
           <li
-            v-for="s in stageList"
+            v-for="s in stageRows"
             :key="s.key"
             :class="{
-              'is-active': s.key === evalProgress.stage,
-              'is-done': stageIndex > s.index,
+              'is-active': s.active,
+              'is-done': s.done,
             }"
           >
             {{ s.label }}
+            <span v-if="s.duration !== null" class="eval-stage-time">
+              {{ s.duration.toFixed(1) }}s
+            </span>
           </li>
         </ol>
       </div>
@@ -135,13 +182,55 @@ const weaknessTitles = computed(() => {
           <p class="dim-note">分数由报告正文解析得出，与数据库记录同源。</p>
         </div>
 
-        <!-- 待改进速览：点不出正文时这一屏也能用 -->
-        <div v-else-if="weaknessTitles.length" class="dim-panel dim-panel-plain">
-          <div class="dim-head">
-            <span>待改进项</span>
-          </div>
-          <ul class="weak-list">
-            <li v-for="(w, i) in weaknessTitles" :key="i">{{ w.problem || w.title }}</li>
+        <!-- 亮点：标题 + 教练的依据 -->
+        <div v-if="strengthRows.length" class="report-block">
+          <h3 class="block-title">做得好</h3>
+          <ul class="strength-list">
+            <li v-for="(s, i) in strengthRows" :key="'s' + i">
+              <span class="item-title">{{ s.title }}</span>
+              <p v-if="s.detail" class="item-detail">{{ s.detail }}</p>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 待改进：问题 + 详情 + 建议 -->
+        <div v-if="weaknessRows.length" class="report-block">
+          <h3 class="block-title">待改进</h3>
+          <ul class="weakness-list">
+            <li v-for="(w, i) in weaknessRows" :key="'w' + i">
+              <span class="item-title">{{ w.problem || w.title }}</span>
+              <p v-if="w.detail" class="item-detail">{{ w.detail }}</p>
+              <p v-if="w.suggestion" class="item-suggestion">
+                <span class="suggestion-tag">建议</span>{{ w.suggestion }}
+              </p>
+            </li>
+          </ul>
+        </div>
+
+        <!-- 教练引用的原话：让"扣分"能对上号 -->
+        <div v-if="evidenceQuotes.length" class="report-block">
+          <h3 class="block-title">教练引用的你的原话</h3>
+          <ul class="quote-list">
+            <li v-for="(q, i) in evidenceQuotes" :key="'q' + i">「{{ q }}」</li>
+          </ul>
+        </div>
+
+        <!-- 示范话术：教练改写后的正确说法 -->
+        <div v-if="rewriteSuggestions.length" class="report-block">
+          <h3 class="block-title">示范话术</h3>
+          <ol class="demo-list">
+            <li v-for="(d, i) in rewriteSuggestions" :key="'d' + i">{{ d }}</li>
+          </ol>
+        </div>
+
+        <!-- 引用资料：说明这份报告的依据来自知识库哪几条 -->
+        <div v-if="citations.length" class="report-block">
+          <h3 class="block-title">引用资料</h3>
+          <ul class="citation-list">
+            <li v-for="(c, i) in citations" :key="'c' + i">
+              <span class="mono">{{ c.id }}</span>
+              <span class="citation-heading">{{ c.heading || c.source }}</span>
+            </li>
           </ul>
         </div>
 
@@ -218,6 +307,12 @@ const weaknessTitles = computed(() => {
   border-color: var(--accent, #b8956a);
   background: var(--accent, #b8956a);
 }
+.eval-stage-time {
+  margin-left: 5px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+  font-size: 11px;
+}
 .dim-panel {
   margin-bottom: 16px;
   padding: 18px 20px;
@@ -292,6 +387,126 @@ const weaknessTitles = computed(() => {
   line-height: 1.9;
   color: var(--text-secondary);
   text-align: left;
+}
+/* 结构化报告块：亮点 / 待改进 / 原话 / 示范 / 引用 */
+.report-block {
+  margin-bottom: 16px;
+  padding: 16px 20px;
+  background: var(--bg-tertiary);
+  border-radius: var(--radius-sm);
+  border-left: 3px solid var(--accent, #b8956a);
+  text-align: left;
+}
+.block-title {
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+.strength-list,
+.weakness-list,
+.quote-list,
+.demo-list,
+.citation-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.strength-list li,
+.weakness-list li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-color, #e3e3e3);
+}
+.strength-list li:last-child,
+.weakness-list li:last-child {
+  border-bottom: none;
+}
+.item-title {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary, inherit);
+  line-height: 1.6;
+}
+.item-detail {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--text-secondary);
+}
+.item-suggestion {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.75;
+  color: var(--text-secondary);
+}
+.suggestion-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  color: #4a7c59;
+  background: #f2f8f4;
+  border: 1px solid #bcd8c4;
+}
+.quote-list li {
+  padding: 6px 0 6px 12px;
+  border-left: 2px solid var(--accent, #b8956a);
+  margin-bottom: 6px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-secondary);
+}
+.demo-list {
+  counter-reset: demo;
+}
+.demo-list li {
+  position: relative;
+  padding: 8px 0 8px 28px;
+  font-size: 13px;
+  line-height: 1.8;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-color, #e3e3e3);
+}
+.demo-list li:last-child {
+  border-bottom: none;
+}
+.demo-list li::before {
+  counter-increment: demo;
+  content: counter(demo);
+  position: absolute;
+  left: 0;
+  top: 10px;
+  width: 18px;
+  height: 18px;
+  line-height: 18px;
+  text-align: center;
+  border-radius: 50%;
+  font-size: 11px;
+  color: #ffffff;
+  background: var(--accent, #b8956a);
+}
+.citation-list li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 5px 0;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border-color, #e3e3e3);
+}
+.citation-list li:last-child {
+  border-bottom: none;
+}
+.citation-list .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text-tertiary, #8b8b8b);
+  white-space: nowrap;
+}
+.citation-heading {
+  color: var(--text-secondary);
+  line-height: 1.6;
 }
 .markdown-body {
   white-space: pre-wrap;

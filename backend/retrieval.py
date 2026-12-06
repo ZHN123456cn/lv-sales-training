@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Sequence
 
 from . import database as db
 
@@ -38,6 +38,29 @@ DEFAULT_TOP_K = 4
 
 # 参考资料在 prompt 里的最大长度，防止把对话挤出上下文
 MAX_REFERENCE_CHARS = 1800
+
+# ---------------------------------------------------------------------------
+# 分类白名单
+# ---------------------------------------------------------------------------
+# rag_chunks 里除了 53 条品牌知识（category=luxury_sales），还有 3 条
+# category=general 的**教练方法论**文档：
+#     sales_rubric.md                 六个评分维度（与本项目的五维契约不一致）
+#     evidence_based_feedback.md      证据引用要求（已写进 COACH_OUTPUT_CONTRACT）
+#     rewrite_suggestion_examples.md  话术改写范例
+#
+# 这三条被检索进 prompt 会出两个问题：
+#   1. 教练把它们当"品牌知识库资料"引用成（资料[N]）——学员看到报告引用了
+#      一份话术范例当事实依据，可信度直接塌。
+#   2. sales_rubric.md 写的是**六个**维度（需求挖掘/客户共情/推荐匹配/
+#      异议处理/成交推进/专业表达），和契约要求的五维（接待礼仪/需求挖掘/
+#      产品知识/销售技巧/沟通表达）不是同一套。检索到它，教练就可能按六维
+#      打分，解析器取不到五维，total_score 只能走 derived 兜底。
+#
+# 而这三条的内容**已经全部在提示词里**（COACH_EVALUATION_DIMENSIONS +
+# COACH_OUTPUT_CONTRACT 第 4 条硬性要求），白名单掉它们不损失任何信息，
+# 只去掉干扰。评测集 20 道可答题的期望出处全部在 luxury_sales 下，
+# 白名单不会误伤召回。
+BRAND_CATEGORIES: tuple[str, ...] = ("luxury_sales",)
 
 # ---------------------------------------------------------------------------
 # 混合召回：三条通道，职责严格分开
@@ -160,7 +183,12 @@ def _rrf_fuse(
     return fused[:top_k]
 
 
-def search(query: str, top_k: int = DEFAULT_TOP_K, min_score: float | None = None) -> list[dict]:
+def search(
+    query: str,
+    top_k: int = DEFAULT_TOP_K,
+    min_score: float | None = None,
+    categories: Sequence[str] | None = None,
+) -> list[dict]:
     """检索并过滤，返回按相关度排序的命中列表。
 
     准入（哪些切片允许进 prompt）由**两条**通道把守：
@@ -169,6 +197,9 @@ def search(query: str, top_k: int = DEFAULT_TOP_K, min_score: float | None = Non
 
     词法通道（BM25）只负责给**已经在池里**的切片排名次，
     它没有准入权——否则覆盖外问题的漏放会从 0/4 涨到 4/4。
+
+    categories：分类白名单。None = 不过滤（保持历史行为，离线评测仍能拿
+    全量排名）；生产调用方一律传 BRAND_CATEGORIES。
     """
     if not query or not query.strip():
         return []
@@ -188,6 +219,13 @@ def search(query: str, top_k: int = DEFAULT_TOP_K, min_score: float | None = Non
         db.lexical_search(q, n_results=LEXICAL_CANDIDATES), -1.0
     )
 
+    # 分类白名单：三条通道一起过。只过向量通道等于白名单形同虚设——
+    # 专名通道有独立准入权，它放行的切片照样能进 prompt。
+    if categories:
+        vector_hits = _filter_categories(vector_hits, categories)
+        strong_hits = _filter_categories(strong_hits, categories)
+        lexical_hits = _filter_categories(lexical_hits, categories)
+
     # 准入集合 = 向量过阈值的 ∪ 专名命中的
     admitted_ids = {h["id"] for h in vector_hits} | {h["id"] for h in strong_hits}
     if not admitted_ids:
@@ -199,6 +237,14 @@ def search(query: str, top_k: int = DEFAULT_TOP_K, min_score: float | None = Non
         return []
 
     return _rrf_fuse(vector_hits, strong_hits, lexical_hits, top_k)
+
+
+def _filter_categories(hits: list[dict], categories: Sequence[str]) -> list[dict]:
+    """按 category 字段过滤命中。命中里没有 category 的条目一律丢弃。"""
+    allowed = {c.strip().lower() for c in categories if c and c.strip()}
+    if not allowed:
+        return hits
+    return [h for h in hits if (h.get("category") or "").strip().lower() in allowed]
 
 
 def _to_hits(raw: list[dict], threshold: float, channel: str = "vector") -> list[dict]:
@@ -286,12 +332,13 @@ def split_queries(
 
 
 def search_multi(queries: list[str], top_k: int = DEFAULT_TOP_K,
-                 min_score: float | None = None) -> list[dict]:
+                 min_score: float | None = None,
+                 categories: Sequence[str] | None = None) -> list[dict]:
     """多 query 召唤并合并：同一 chunk 取最高分，记录是哪个句子召回的。"""
     threshold = MIN_SCORE if min_score is None else min_score
     merged: dict[str, dict] = {}
     for q in queries:
-        for hit in search(q, top_k=top_k, min_score=threshold):
+        for hit in search(q, top_k=top_k, min_score=threshold, categories=categories):
             old = merged.get(hit["id"])
             # 比较用 RRF 分：score 是相似度，两条 query 的相似度尺度
             # 不同，直接比大小没有意义。
@@ -371,15 +418,21 @@ def retrieval_for_evaluation(
     sales_lines: list[str],
     customer_lines: list[str],
     top_k: int = DEFAULT_TOP_K,
+    categories: Sequence[str] | None = BRAND_CATEGORIES,
 ) -> dict[str, Any]:
     """教练评估前的一次检索：返回 queries / hits / prompt 片段 / 落库字段。
 
     检索失败不阻断评估——报告比引用重要，但要留下 warning 说明降级了。
+
+    默认只取品牌知识（BRAND_CATEGORIES）：教练方法论文档已经在提示词契约里，
+    检索进来只会被当成品牌事实引用，并挤掉一个 top_k 名额。
     """
     queries = split_queries(sales_lines, customer_lines)
     query = " / ".join(queries)
     try:
-        hits = search_multi(queries, top_k=top_k, min_score=EVAL_MIN_SCORE)
+        hits = search_multi(
+            queries, top_k=top_k, min_score=EVAL_MIN_SCORE, categories=categories
+        )
         error = None
     except Exception as exc:  # noqa: BLE001 - 检索失败降级为无资料
         hits, error = [], f"知识检索失败，已降级为无资料评估：{exc}"

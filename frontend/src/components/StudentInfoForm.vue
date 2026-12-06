@@ -1,19 +1,20 @@
 <script setup>
 /**
- * 学生信息表单：输入姓名和学号。
- * Emits: submit({ name, id }), back
+ * 学生信息表单：输入姓名、学号和班级（三项必填）。
+ * Emits: submit({ name, id, className }), back
  */
 import { ref } from 'vue'
 
 const emit = defineEmits(['submit', 'back'])
 const name = ref('')
 const studentId = ref('')
-// Optional. The DB has a class_name column and upsert_trainee writes it,
-// but nothing ever sent a value -- so it was NULL for every trainee.
+// 必填。此前这一项是选填，结果 sales_trainees.class_name 有 37/45 是 NULL，
+// 按班级统计直接失真。存量 NULL 由 backend/scripts/backfill_class_name.py 处理，
+// 这里只负责不再产生新的 NULL。
 const className = ref('')
 
 function handleSubmit() {
-  if (!name.value.trim() || !studentId.value.trim()) return
+  if (!name.value.trim() || !studentId.value.trim() || !className.value.trim()) return
   emit('submit', {
     name: name.value.trim(),
     id: studentId.value.trim(),
@@ -57,7 +58,7 @@ function handleSubmit() {
           v-model="className"
           type="text"
           class="form-input"
-          placeholder="选填，例如 2026 销售 3 班"
+          placeholder="例如 2026 销售 3 班"
           @keyup.enter="handleSubmit"
         />
       </div>
@@ -66,7 +67,7 @@ function handleSubmit() {
         <button class="btn-secondary" @click="emit('back')">返回</button>
         <button
           class="btn-primary"
-          :disabled="!name.trim() || !studentId.trim()"
+          :disabled="!name.trim() || !studentId.trim() || !className.trim()"
           @click="handleSubmit"
         >
           下一步：选择场景 →

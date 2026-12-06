@@ -52,14 +52,20 @@ def start(session_id: str) -> None:
     """开始记录一场评价的进度。"""
     sweep()
     with _lock:
+        now = time.time()
         _progress[session_id] = {
             "session_id": session_id,
             "stage": "loading",
             "detail": "",
-            "started_at": time.time(),
-            "updated_at": time.time(),
+            "started_at": now,
+            "updated_at": now,
             "done": False,
             "ok": None,
+            # 阶段时间线：每个阶段进入的时刻（相对 started_at 的秒数）。
+            # 只留"当前阶段"是不够的——前端 1.5s 轮询一次，而 retrieving /
+            # parsing / saving 都在 1s 内走完，轮询天然会漏掉它们，
+            # 用户看到的进度条就永远停在"生成报告"。
+            "history": [{"stage": "loading", "at": 0.0}],
         }
 
 
@@ -74,11 +80,19 @@ def update(session_id: str, stage: str, detail: str = "") -> None:
                 "started_at": time.time(),
                 "done": False,
                 "ok": None,
+                "history": [],
             }
             _progress[session_id] = item
+        now = time.time()
+        history = item.setdefault("history", [])
+        if not history or history[-1]["stage"] != stage:
+            history.append({
+                "stage": stage,
+                "at": round(now - item["started_at"], 2),
+            })
         item["stage"] = stage
         item["detail"] = detail
-        item["updated_at"] = time.time()
+        item["updated_at"] = now
 
 
 def finish(session_id: str, ok: bool = True, detail: str = "") -> None:
@@ -87,11 +101,19 @@ def finish(session_id: str, ok: bool = True, detail: str = "") -> None:
         item = _progress.get(session_id)
         if item is None:
             return
-        item["stage"] = "done" if ok else "error"
+        now = time.time()
+        history = item.setdefault("history", [])
+        final_stage = "done" if ok else "error"
+        if not history or history[-1]["stage"] != final_stage:
+            history.append({
+                "stage": final_stage,
+                "at": round(now - item["started_at"], 2),
+            })
+        item["stage"] = final_stage
         item["detail"] = detail
         item["done"] = True
         item["ok"] = ok
-        item["updated_at"] = time.time()
+        item["updated_at"] = now
 
 
 def get(session_id: str) -> dict[str, Any] | None:
@@ -101,6 +123,18 @@ def get(session_id: str) -> dict[str, Any] | None:
         if item is None:
             return None
         elapsed = time.time() - item["started_at"]
+        history = item.get("history") or []
+        # 每个阶段补上"持续了多久"：下一阶段的进入时刻减本阶段的进入时刻。
+        # 最后一个阶段（当前阶段或 done/error）用 elapsed 收尾。
+        stages = []
+        for i, h in enumerate(history):
+            next_at = history[i + 1]["at"] if i + 1 < len(history) else round(elapsed, 2)
+            stages.append({
+                "stage": h["stage"],
+                "label": STAGE_LABELS.get(h["stage"], h["stage"]),
+                "at": h["at"],
+                "duration": round(max(0.0, next_at - h["at"]), 2),
+            })
         return {
             "session_id": item["session_id"],
             "stage": item["stage"],
@@ -109,4 +143,5 @@ def get(session_id: str) -> dict[str, Any] | None:
             "elapsed": round(elapsed, 1),
             "done": item.get("done", False),
             "ok": item.get("ok"),
+            "stages": stages,
         }

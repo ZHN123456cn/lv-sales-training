@@ -1,0 +1,154 @@
+name: CI
+
+# 触发条件：
+#   push / PR 到 master 或 feat/** 都跑。
+#   E2E（浏览器）那条需要 LLM key，没有 key 时自动跳过——不能让"没有密钥"
+#   变成"CI 红灯"，也不能让它悄悄变成"CI 从来不跑 E2E"。
+on:
+  push:
+    branches: [master, "feat/**"]
+  pull_request:
+    branches: [master, "feat/**"]
+  workflow_dispatch:
+
+jobs:
+  unit:
+    name: 单元测试 + 前端构建
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: lvci
+          MYSQL_DATABASE: lv_sales_training
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -plvci"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "3306"
+      MYSQL_USER: root
+      MYSQL_PASSWORD: lvci
+      MYSQL_DATABASE: lv_sales_training
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: 安装 Python 依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest
+
+      - name: 建表
+        run: |
+          mysql -h 127.0.0.1 -uroot -plvci lv_sales_training < backend/scripts/schema.sql
+
+      - name: 灌入知识库切片
+        # 关键：知识库必须能从仓库里的 markdown 重建。
+        # 以前切片只存在于不在版本库里的 Chroma sqlite，clone 下来知识库是空的，
+        # 检索相关测试会全部 skip —— CI 等于没验证检索链路。
+        run: python backend/scripts/ingest_knowledge.py --rebuild
+
+      - name: 单元测试
+        run: python -m pytest -q
+
+      - name: 前端构建
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+  e2e:
+    name: 浏览器端到端（自动结束会话）
+    runs-on: ubuntu-latest
+    needs: unit
+    # 没有 LLM key 就没有意义；用 secrets 的存在与否做条件，
+    # 免得仓库里的 key 过期导致整条流水线变红。
+    if: ${{ github.event_name == 'workflow_dispatch' || secrets.AGENT_API_KEY != '' }}
+    env:
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "3306"
+      MYSQL_USER: root
+      MYSQL_PASSWORD: lvci
+      MYSQL_DATABASE: lv_sales_training
+      AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+      AGENT_BASE_URL: ${{ secrets.AGENT_BASE_URL }}
+      AGENT_MODEL: ${{ secrets.AGENT_MODEL }}
+      E2E_BACKEND_URL: http://127.0.0.1:8000
+      E2E_FRONTEND_URL: http://127.0.0.1:8000
+      PYTHONIOENCODING: utf-8
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: lvci
+          MYSQL_DATABASE: lv_sales_training
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -plvci"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest playwright
+          python -m playwright install --with-deps chromium
+          (cd frontend && npm ci && npm run build)
+
+      - name: 建表 + 灌知识库
+        run: |
+          mysql -h 127.0.0.1 -uroot -plvci lv_sales_training < backend/scripts/schema.sql
+          python backend/scripts/ingest_knowledge.py --rebuild
+
+      - name: 启动后端（同时托管前端 dist）
+        run: |
+          nohup python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 > backend.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8000/api/health > /dev/null; then
+              echo "backend ready after ${i}s"; break
+            fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8000/api/health || (tail -50 backend.log && exit 1)
+
+      - name: 跑浏览器 E2E
+        # -m e2e 必须显式给：pytest.ini 的 addopts 默认排除 e2e
+        # （本地跑 pytest 不该自动触发几分钟的 LLM 调用）。
+        run: python -m pytest -m e2e -v tests/test_e2e_auto_end_browser.py
+
+      - name: 上传失败截图
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-screenshots
+          path: .screenshots/
+          if-no-files-found: ignore

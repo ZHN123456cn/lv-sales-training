@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from .. import database as db
-from ..retrieval import search as hybrid_search
+from ..retrieval import BRAND_CATEGORIES, search as hybrid_search
 
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 
@@ -39,6 +39,11 @@ async def knowledge_search(req: SearchRequest):
     检索器。原先这里只走纯向量，而向量通道是字符 n-gram 哈希、不是语义
     模型：点名具体产品时（"Capucines 的小号容量是多少"）专名会被整句稀释，
     余弦只剩 0.03-0.08，Capucines 的切片根本进不了 top5。
+
+    只返回品牌知识（category=luxury_sales）。库里还有 3 条 category=general
+    的教练方法论文档（评分维度、证据要求、话术改写范例），对"查 LV 产品知识"
+    这个用途是纯噪声，而且评语里出现"资料[1] = 话术改写范例"会让人误以为
+    它是品牌事实。
     """
     try:
         if req.embedding:
@@ -50,7 +55,9 @@ async def knowledge_search(req: SearchRequest):
             hits = db.vector_search_by_embedding(req.embedding, n_results=req.top_k)
             results = [_normalize(h) for h in hits]
         else:
-            hits = hybrid_search(req.query, top_k=req.top_k)
+            hits = hybrid_search(
+                req.query, top_k=req.top_k, categories=BRAND_CATEGORIES
+            )
             results = [_normalize(h) for h in hits]
         return {"query": req.query, "results": results}
     except HTTPException:

@@ -1,7 +1,7 @@
 <script setup>
 import { onUnmounted, ref } from 'vue'
 
-const emit = defineEmits(['start'])
+const emit = defineEmits(['start', 'records'])
 
 const demoMessages = [
   {
@@ -108,6 +108,12 @@ onUnmounted(() => clearTimeout(playTimer))
               <path d="m9 7 8 5-8 5V7Z" />
             </svg>
             播放示例
+          </button>
+          <button class="text-action" type="button" @click="emit('records')">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 6h16M4 12h16M4 18h10" />
+            </svg>
+            学员记录
           </button>
         </div>
 

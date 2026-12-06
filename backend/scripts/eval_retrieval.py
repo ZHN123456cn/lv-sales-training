@@ -45,12 +45,14 @@ def _match(hit: dict, item: dict) -> bool:
     )
 
 
-def run(top_k: int = 5) -> dict:
+def run(top_k: int = 5, categories: list[str] | None = None) -> dict:
     items = json.loads(QUESTIONS.read_text(encoding="utf-8"))["items"]
     rows = []
     for item in items:
         # 关闭阈值，拿完整排名，用于算 hit@k 与 MRR（纯排序能力）
-        hits = retrieval.search(item["query"], top_k=top_k, min_score=-1.0)
+        hits = retrieval.search(
+            item["query"], top_k=top_k, min_score=-1.0, categories=categories
+        )
         rank = 0
         for i, h in enumerate(hits, 1):
             if _match(h, item):
@@ -92,7 +94,7 @@ def run(top_k: int = 5) -> dict:
     }
 
 
-def sweep(result: dict) -> list[dict]:
+def sweep(result: dict, categories: list[str] | None = None) -> list[dict]:
     """阈值扫描：找一个能同时保住可答题、卡住覆盖外题的门槛。
 
     每一档阈值都真调一次 retrieval.search()，所以测的是线上真实行为。
@@ -106,13 +108,17 @@ def sweep(result: dict) -> list[dict]:
         correct_kept = 0
         leaked = 0
         for r in ans:
-            hits = retrieval.search(items[r["id"]]["query"], top_k=5, min_score=t)
+            hits = retrieval.search(
+                items[r["id"]]["query"], top_k=5, min_score=t, categories=categories
+            )
             if hits:
                 kept += 1
             if any(_match(h, items[r["id"]]) for h in hits):
                 correct_kept += 1
         for r in oos:
-            hits = retrieval.search(items[r["id"]]["query"], top_k=5, min_score=t)
+            hits = retrieval.search(
+                items[r["id"]]["query"], top_k=5, min_score=t, categories=categories
+            )
             if hits:
                 leaked += 1
         out.append({
@@ -155,11 +161,17 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--save", default="", help="保存基线名，如 baseline")
     ap.add_argument("--tag", default="hash-ngram-1024", help="embedding 方案标识")
+    ap.add_argument(
+        "--brand-only",
+        action="store_true",
+        help="只检索 category=luxury_sales（线上生产口径），用于验证分类白名单不掉点",
+    )
     args = ap.parse_args()
 
-    result = run()
-    table = sweep(result)
-    print_report(result, table, args.tag)
+    categories = list(retrieval.BRAND_CATEGORIES) if args.brand_only else None
+    result = run(categories=categories)
+    table = sweep(result, categories=categories)
+    print_report(result, table, args.tag + (" + brand-only" if args.brand_only else ""))
 
     if args.save:
         path = DATA_DIR / f"eval_{args.save}.json"

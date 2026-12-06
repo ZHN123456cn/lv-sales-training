@@ -124,6 +124,9 @@ def test_practice_auto_ends_without_clicking_finish(page_factory):
     page.wait_for_selector("input[placeholder='请输入你的姓名']", timeout=20000)
     page.fill("input[placeholder='请输入你的姓名']", student_name)
     page.fill("input[placeholder='请输入你的学号']", student_id)
+    # 班级是必填项（2026-12-05 优化）：此前选填，库里 37/45 个学员的
+    # class_name 是 NULL，按班级统计失真。
+    page.fill("input[placeholder='例如 2026 销售 3 班']", "E2E 验收班")
     page.click("button.btn-primary")
 
     # 选场景

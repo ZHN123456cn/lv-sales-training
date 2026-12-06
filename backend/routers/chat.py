@@ -106,6 +106,92 @@ def detect_purchase_commitment(text: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# 顾客状态回退推导
+# ---------------------------------------------------------------------------
+# 为什么需要：turns.state_after 的缺失率实测 22%（174/223 有值）。根因是
+# 顾客 Agent 偶尔不输出 [state:xxx] 那一行——它只是提示词里的一条软要求，
+# 模型遵从性没有硬约束。
+#
+# 为什么不能像早期那样"缺失就填 observing"：那样 57/119 轮看起来都是
+# "观察中"，无法区分"模型真的判断顾客在观察"和"模型没输出标签"，合规率
+# 只能靠人肉猜。所以这里做的是**按证据推导**，并且把来源写进 state_source：
+#     model    模型自己给了 [state:xxx]（唯一完全可信的来源）
+#     derived  本轮有明确证据（成交信号 / 异议 / 透露需求 / 情绪），按规则推出
+#     carried  本轮没有任何新证据，沿用上一轮状态（状态机本来就该有保持）
+#     NULL     既没证据也没上一轮——老老实实留空，不编
+#
+# 三个来源在库里可分，统计"模型遵从率"时只看 model 占比即可，
+# 不会再出现"分不清是推断还是模型说的"。
+STATE_VOCAB = ("observing", "interested", "hesitant", "trust", "disengaged")
+
+# 情绪到状态的映射：只有明确负向情绪才推翻其他证据。
+_DISENGAGED_EMOTIONS = ("不耐烦", "不满", "生气", "烦躁", "反感", "失望")
+
+# 价格类异议关键词。异议本身已经足够推出 hesitant，但把价格类单独标出来
+# 是为了让日志能看出"这是价格犹豫"而不是泛泛的犹豫。
+_PRICE_KEYWORDS = ("贵", "价格", "预算", "便宜", "性价比", "多少钱", "超预算")
+
+
+def derive_customer_state(
+    text: str,
+    tags: dict[str, str],
+    prev_state: str = "",
+    turn_index: int = 0,
+) -> tuple[str, str]:
+    """模型没给 [state:] 时，按本轮证据推导顾客状态。
+
+    返回 (state, source)。source 取 model / derived / carried / ""（未知）。
+    规则按置信度从高到低排，先命中的胜出——成交信号比异议强，
+    异议比"透露了需求"强，因为越靠后的规则越接近"没有证据"。
+    """
+    if tags.get("state"):
+        return tags["state"], "model"
+
+    action = (tags.get("action") or "").lower()
+    emotion = tags.get("emotion") or ""
+    objection = tags.get("objection") or ""
+    signal = tags.get("signal") or ""
+    info = tags.get("info") or ""
+
+    # 1) 成交 / 离场：最硬的证据，直接定终态。
+    #
+    # 结构化标签必须排在关键词兜底**前面**：detect_purchase_commitment() 里的
+    # 告别语（"我先走了"）会让 [action:leave] 的离场被误判成 trust。
+    # 判定原则和 detect_purchase_commitment 自己的注释一致——
+    # "模型给出 action 就直接采信，比关键词更准"。
+    if action == "purchase":
+        return "trust", "derived"
+    if action == "leave":
+        return "disengaged", "derived"
+    if detect_purchase_commitment(text):
+        return "trust", "derived"
+
+    # 2) 明确负向情绪：顾客已经不想聊了。
+    if any(e in emotion for e in _DISENGAGED_EMOTIONS):
+        return "disengaged", "derived"
+
+    # 3) 有异议 = 还没被说服。价格异议是门店最常见的一种，单独记日志。
+    if objection:
+        if any(k in objection for k in _PRICE_KEYWORDS):
+            logger.info("顾客状态推导：价格异议 -> hesitant（objection=%s）", objection)
+        return "hesitant", "derived"
+
+    # 4) 主动问 / 透露需求 = 参与度在上升。
+    if signal or info:
+        return "interested", "derived"
+
+    # 5) 本轮没有任何新证据：状态机保持上一轮。
+    if prev_state:
+        return prev_state, "carried"
+
+    # 6) 第一轮、什么证据都没有：顾客刚进门，按人设只能是"观察"。
+    if turn_index <= 1:
+        return "observing", "derived"
+
+    return "", ""
+
+
+# ---------------------------------------------------------------------------
 # 顾客状态标签协议
 #
 # 客户 Agent 在台词后输出一行结构化标记：
@@ -382,12 +468,19 @@ def _run_agent_stream(
                 # 标签缺失就写 NULL，不再兜底成 'observing'。
                 # 之前用 'observing' 填坑，导致 57/119 轮看起来都是"观察中"，
                 # 无法区分"模型真的判断顾客在观察"和"模型没输出标签"——
-                # 合规率只能靠人肉猜。写 NULL 后，缺失率就是可统计的指标。
+                # 合规率只能靠人肉猜。
+                #
+                # 现在改为**按证据推导**（derive_customer_state），并把来源写进
+                # turns.state_source：model / derived / carried / NULL。
+                # 状态不再大面积缺失，而"模型自己说了多少"依然可统计。
                 if not tags.get("state") or not tags.get("emotion"):
                     logger.warning(
                         "顾客状态标签缺失：agent_session_id=%s turn=%s raw=%s",
                         session.id, turn_index, (customer_raw or "")[:80],
                     )
+                state_after, state_source = derive_customer_state(
+                    customer_raw, tags, prev_state=prev_state, turn_index=turn_index
+                )
                 if row:
                     db_sid = int(row[0])
                     db.save_turn(
@@ -396,7 +489,8 @@ def _run_agent_stream(
                         sales_msg,
                         strip_customer_tags(customer_raw),
                         state_before=prev_state or None,
-                        state_after=tags.get("state", "") or None,
+                        state_after=state_after or None,
+                        state_source=state_source or None,
                         emotion=tags.get("emotion", ""),
                         revealed_info=tags.get("info", ""),
                         objection=tags.get("objection", ""),

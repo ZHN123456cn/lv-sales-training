@@ -78,10 +78,18 @@ class _FakeSessionManager:
 
 
 class _FakeCursor:
-    def execute(self, *_args, **_kwargs):
-        pass
+    def __init__(self):
+        self._sql = ""
+
+    def execute(self, sql, *_args, **_kwargs):
+        self._sql = sql
 
     def fetchone(self):
+        # 只有"按 agent_session_id 查 sessions"这一条该返回 session_id。
+        # 查上一轮 state_after 的那条必须返回 None——否则 prev_state 会被
+        # 塞成字符串 "7"，状态推导测试就全被污染了。
+        if "state_after" in self._sql:
+            return None
         return (7,)   # sessions.session_id
 
     def __enter__(self):
@@ -103,15 +111,23 @@ class _FakeConn:
 
 
 class _FakeDB:
-    """记录 end_session 的调用，用来断言"后端自己收口了"。"""
+    """记录 end_session / save_turn 的调用，用来断言后端真的做了什么。"""
 
     def __init__(self):
         self.ended: list[tuple[int, str]] = []
+        self.turns: list[dict] = []
 
     def get_conn(self):
         return _FakeConn()
 
-    def save_turn(self, *_args, **_kwargs):
+    def save_turn(self, session_id, turn_index, sales_message, customer_message, **kwargs):
+        self.turns.append({
+            "session_id": session_id,
+            "turn_index": turn_index,
+            "sales_message": sales_message,
+            "customer_message": customer_message,
+            **kwargs,
+        })
         return None
 
     def end_session(self, session_id, status="completed"):

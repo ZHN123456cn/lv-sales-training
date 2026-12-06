@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from typing import Any
 
@@ -24,7 +25,7 @@ from .. import database as db
 from .. import eval_progress
 from ..core.agent_manager import AgentManager
 from ..dependencies import get_agent_manager, get_session_manager
-from ..report_parser import parse_report
+from ..report_parser import filter_quotes_to_transcript, parse_report
 from ..retrieval import retrieval_for_evaluation
 from .chat import strip_customer_tags
 from ..training_scenarios import (
@@ -38,6 +39,8 @@ from ..training_scenarios import (
 )
 
 router = APIRouter(prefix="/api/training", tags=["training"])
+
+logger = logging.getLogger(__name__)
 
 # 滞留会话回收阈值（分钟）。一场演练正常几分钟内结束，provider 抖动时
 # 单轮对话可能到 150s，所以不能设成"几十分钟"。默认 6 小时。
@@ -392,6 +395,27 @@ async def _evaluate_impl(
             existing = []
         if existing:
             payload = _report_row_to_payload(existing[0])
+            # 复用路径同样要过滤引用原句：库里存的是**当时**解析出来的结果，
+            # 那时还没有"只保留对话里真出现过的句子"这道关。历史报告里
+            # 混着教练的转述，直接展示还是会让学员以为那是自己的原话。
+            structured = payload.get("report_structured") or {}
+            if structured.get("evidence_quotes"):
+                try:
+                    turns = db.get_turns(db_sid)
+                    utterances = [
+                        t
+                        for row in turns
+                        for t in (row.get("sales_message"), row.get("customer_message"))
+                        if t
+                    ]
+                    structured["evidence_quotes"] = filter_quotes_to_transcript(
+                        structured["evidence_quotes"], utterances
+                    )
+                    payload["report_structured"] = structured
+                except Exception:  # noqa: BLE001 - 过滤失败就原样返回，不阻断复用
+                    logger.warning(
+                        "复用路径的引用原句过滤失败：session_id=%s", db_sid
+                    )
             payload.update({
                 "student_name": req.student_name,
                 "student_id": req.student_id,
@@ -534,6 +558,27 @@ async def _evaluate_impl(
             # 只存 markdown 的话，"同一学员跨场次维度变化"只能靠解析文本，
             # 而每次报告的措辞并不稳定，等于把统计押在模型的语气上。
             structured = parse_report(evaluation)
+            # 引用原句必须真的在对话里出现过。
+            # 报告正文里教练也会用引号转述顾客的话（"经典、耐看、装电脑、
+            # 通勤背也舒服"），那不是任何一方说过的原句；直接当"你的原话"
+            # 展示会让学员以为自己说过这句话，溯源失真。
+            # 判定用 turns 里的原文（学员侧 + 顾客侧），可验证。
+            if db_sid is not None:
+                try:
+                    turns = db.get_turns(db_sid)
+                    utterances = [
+                        t
+                        for row in turns
+                        for t in (row.get("sales_message"), row.get("customer_message"))
+                        if t
+                    ]
+                    structured["evidence_quotes"] = filter_quotes_to_transcript(
+                        structured.get("evidence_quotes") or [], utterances
+                    )
+                except Exception:  # noqa: BLE001 - 过滤失败不该阻断落库
+                    logger.warning(
+                        "引用原句过滤失败，保留未过滤结果：session_id=%s", db_sid
+                    )
             # 总分兜底：正文里既没有「综合得分」行、正则也没抓到分数时，
             # 用五个维度的和派生。五维之和是表里五个数字直接相加，
             # 是可验证的确定值，不是猜——报告 35 就属于这一类，

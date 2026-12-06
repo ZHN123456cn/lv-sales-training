@@ -85,6 +85,94 @@ def get_trainee(name: str) -> dict | None:
     return dict(zip(cols, row)) if row else None
 
 
+def list_trainees(
+    limit: int = 200,
+    class_name: str = "",
+    keyword: str = "",
+) -> list[dict]:
+    """列出学员及其训练概况（场次 / 完成数 / 报告数 / 最近得分 / 最近练习时间）。
+
+    为什么要聚合而不是只 SELECT *：
+        学员列表真正要回答的是"这个人练了几场、练得怎么样、最近一次是什么时候"。
+        让前端拿 45 个学员再各自调一次 /reports 是 N+1，既慢又容易漏。
+        这里用两个聚合子查询 + 一次回表拿最新报告，一次算完。
+
+    class_name 为空 = 全部班级；keyword 同时匹配姓名与学号。
+    """
+    where: list[str] = []
+    params: list[Any] = []
+    if class_name:
+        where.append("t.class_name = %s")
+        params.append(class_name)
+    if keyword:
+        where.append("(t.name LIKE %s OR t.student_id LIKE %s)")
+        params.extend([f"%{keyword}%", f"%{keyword}%"])
+    where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+
+    sql = f"""
+        SELECT
+          t.trainee_id,
+          t.name,
+          t.student_id,
+          t.class_name,
+          t.created_at,
+          COALESCE(s.session_count, 0)   AS session_count,
+          CAST(COALESCE(s.completed_count, 0) AS SIGNED) AS completed_count,
+          CAST(COALESCE(s.active_count, 0) AS SIGNED)    AS active_count,
+          s.last_started_at,
+          COALESCE(r.report_count, 0)    AS report_count,
+          lr.total_score                 AS latest_score,
+          lr.report_id                   AS latest_report_id,
+          lr.created_at                  AS latest_report_at
+        FROM sales_trainees t
+        LEFT JOIN (
+          SELECT trainee_id,
+                 COUNT(*)                    AS session_count,
+                 SUM(status = 'completed')   AS completed_count,
+                 SUM(status = 'active')      AS active_count,
+                 MAX(started_at)             AS last_started_at
+          FROM sessions
+          GROUP BY trainee_id
+        ) s ON s.trainee_id = t.trainee_id
+        LEFT JOIN (
+          SELECT trainee_id,
+                 COUNT(*)       AS report_count,
+                 MAX(report_id) AS latest_report_id
+          FROM coach_reports
+          GROUP BY trainee_id
+        ) r ON r.trainee_id = t.trainee_id
+        LEFT JOIN coach_reports lr ON lr.report_id = r.latest_report_id
+        {where_sql}
+        ORDER BY COALESCE(s.last_started_at, t.created_at) DESC, t.trainee_id DESC
+        LIMIT %s
+    """
+    params.append(int(limit))
+
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            cols = [d[0] for d in cur.description]
+            return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def list_classes() -> list[dict]:
+    """列出班级及其人数，供学员列表的班级筛选用。"""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                  COALESCE(NULLIF(class_name, ''), '') AS class_name,
+                  COUNT(*) AS trainee_count
+                FROM sales_trainees
+                GROUP BY COALESCE(NULLIF(class_name, ''), '')
+                ORDER BY trainee_count DESC, class_name
+                """
+            )
+            cols = [d[0] for d in cur.description]
+            return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
 # ---------------------------------------------------------------------------
 # 场景 / 客户人设
 # ---------------------------------------------------------------------------
@@ -187,6 +275,7 @@ def save_turn(
     customer_message: str,
     state_before: str = "",
     state_after: str = "",
+    state_source: str = "",
     emotion: str = "",
     revealed_info: str = "",
     objection: str = "",
@@ -198,6 +287,14 @@ def save_turn(
         此前 state_before 写 NULL、objection 却写 ''，同一列语义两种表示，
         统计"标签缺失率"时 `objection=''` 和 `objection IS NULL` 得算成两拨人。
         "模型没说"只有一种含义，就该只有一种存储形式。
+
+    state_source 记录 state_after 的来源（见 routers/chat.derive_customer_state）：
+        model    模型输出了 [state:xxx]
+        derived  后端按本轮证据推导
+        carried  无新证据，沿用上一轮
+        NULL     既无证据也无上一轮
+    有了它，"模型遵从率"= state_source='model' 的占比，状态覆盖率则是
+    state_after IS NOT NULL 的占比，两个指标不再互相污染。
     """
     def _none_if_empty(value: str | None) -> str | None:
         text = "" if value is None else str(value).strip()
@@ -209,14 +306,15 @@ def save_turn(
                 """
                 INSERT INTO turns
                   (session_id, turn_index, sales_message, customer_message,
-                   state_before, state_after, emotion, revealed_info, objection,
-                   sales_signal, created_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                   state_before, state_after, state_source, emotion, revealed_info,
+                   objection, sales_signal, created_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW())
                 ON DUPLICATE KEY UPDATE
                   sales_message = VALUES(sales_message),
                   customer_message = VALUES(customer_message),
                   state_before = VALUES(state_before),
                   state_after = VALUES(state_after),
+                  state_source = VALUES(state_source),
                   emotion = VALUES(emotion),
                   revealed_info = VALUES(revealed_info),
                   objection = VALUES(objection),
@@ -225,6 +323,7 @@ def save_turn(
                 (
                     session_id, turn_index, sales_message, customer_message,
                     _none_if_empty(state_before), _none_if_empty(state_after),
+                    _none_if_empty(state_source),
                     _none_if_empty(emotion), _none_if_empty(revealed_info),
                     _none_if_empty(objection), _none_if_empty(sales_signal),
                 ),

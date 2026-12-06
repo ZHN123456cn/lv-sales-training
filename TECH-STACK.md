@@ -1,7 +1,7 @@
 # 技术栈清单（LV 门店销售培训系统）
 
 > 事实来源：当前仓库代码 + 运行时数据库，非设计稿。行数、数字均为实测。
-> 生成时间：2026-12-04（端到端验收后修订）· 基线提交 `23d8aac` + 本轮修复
+> 生成时间：2026-12-06（优化轮次 3 后修订）· 基线提交 `40651e4` + 三轮优化
 
 ## 一、这个系统是什么
 
@@ -19,8 +19,8 @@
 三个价值：**可重复**（同一场景练多少遍都行）、**可量化**（五维分数而非"感觉还行"）、
 **可追溯**（报告里每句示范话术对应哪条知识库切片）。
 
-代码规模：`agent/` 20 文件 5727 行 · `backend/` 35 文件 5644 行 ·
-`frontend/src` 11 文件 2130 行 · `tests/` 24 文件 4217 行。
+代码规模：`agent/` 20 文件 5839 行 · `backend/` 40 文件 7369 行 ·
+`frontend/src` 13 文件 3655 行 · `tests/` 35 文件 6077 行。
 
 ---
 
@@ -28,17 +28,17 @@
 
 | 层 | 技术 | 怎么用的 | 解决什么问题 |
 |---|---|---|---|
-| 前端 | Vue 3（Composition API）+ Vite 5 | 7 个单文件组件：学员信息 → 选场景 → 对话 → 评价报告 | 把只能跑 CLI 的演练变成学生能直接用的网页 |
+| 前端 | Vue 3（Composition API）+ Vite 5 | 8 个单文件组件：学员信息 → 选场景 → 对话 → 评价报告，外加「学员记录」查表页 | 把只能跑 CLI 的演练变成学生能直接用的网页 |
 | 前端通信 | fetch + ReadableStream 手写 SSE | `sse.js` 自行解析 `text/event-stream`，因为 EventSource 只支持 GET 而聊天要 POST | 客户回复逐字显示；带 130s 空闲 / 300s 总时长兜底；后端每 15s 发一条 `: keepalive` 注释保活 |
-| 接口层 | FastAPI + uvicorn + Pydantic 2 | 六组路由：`chat` / `training` / `sessions` / `agents` / `knowledge` / `tools` | HTTP 服务；`run_in_executor` 把阻塞的模型调用移出事件循环，评估期间其他接口不假死（实测延迟 max 40ms） |
+| 接口层 | FastAPI + uvicorn + Pydantic 2 | 七组路由：`chat` / `training` / `sessions` / `agents` / `knowledge` / `trainees` / `tools` | HTTP 服务；`run_in_executor` 把阻塞的模型调用移出事件循环，评估期间其他接口不假死（实测延迟 max 40ms） |
 | 并发保护 | 409 防重 + **已有报告复用** + 单实例文件锁 | `try_acquire_session()` 挡并发；已有报告时直接复用（`reused:true`）不重跑模型；`single_instance.py` 锁区放 1024 字节偏移 | 防重复点击写出两份分数不同的报告；防两个后端进程抢同一个库 |
-| Agent 引擎 | **自研 ReAct**（不依赖框架） | `loop.py` 387 行循环（最多 20 轮）/ `context.py` 拼 system prompt / `tools.py` 543 行 11 个工具 / `skills.py` / `memory.py` 1092 行 / `session.py` | 客户 Agent 与教练 Agent 各自独立人设、记忆、工具白名单，互不污染 |
+| Agent 引擎 | **自研 ReAct**（不依赖框架） | `loop.py` 424 行循环（最多 20 轮）/ `context.py` 拼 system prompt / `tools.py` 543 行 11 个工具 / `skills.py` / `memory.py` 1092 行 / `session.py` | 客户 Agent 与教练 Agent 各自独立人设、记忆、工具白名单，互不污染 |
 | 多 Agent | 三个 workspace + 配置副本 | `main` / `coach` / `customer`，各自 `IDENTITY.md` + `memory.sqlite3` + `skills/` | 同进程跑两种角色；教练评价用配置副本而非 switch，避免并发请求拿到错身份 |
 | 模型接入 | openai SDK → DeepSeek | `base_url=https://api.deepseek.com/v1`，对话 `timeout 60` / 教练 `evaluation_timeout 240` / 总闸门 `deadline 300` / `max_retries 1` | 国内可用；OpenAI 兼容意味着换供应商只改配置 |
 | 知识检索 | 哈希向量 + 内存精确余弦 + 多路召回 | 见第四节 | 教练点评必须有品牌依据，不能是模型编的 |
 | 持久化 | MySQL 8.0 七张表 + `.sessions` JSON 双写 | `sessions.agent_session_id` 桥接两边 | JSON 给 agent 运行时读；MySQL 给业务查——成长曲线一条 SQL |
-| 报告结构化 | `report_parser.py` 290 行 | 兼容三代报告写法，解析五维分 / 亮点 / 待改进 / 引用原句 / 示范话术 / 总结 | 报告措辞每次都不一样，统计不能押在模型的语气上 |
-| 工程 | pytest | 23 个测试文件，260 passed；含真实路由 + 假 AgentLoop 的端到端断言 | 防"改 A 坏 B"，也防测试只断言字符串存在 |
+| 报告结构化 | `report_parser.py` 345 行 | 兼容三代报告写法，解析五维分 / 亮点 / 待改进 / 引用原句 / 示范话术 / 总结 | 报告措辞每次都不一样，统计不能押在模型的语气上 |
+| 工程 | pytest | 35 个测试文件，349 passed；含真实路由 + 假 AgentLoop 的端到端断言 | 防"改 A 坏 B"，也防测试只断言字符串存在 |
 
 ---
 
@@ -46,7 +46,7 @@
 
 | # | 位置 | 规模 | 角色 | 生产在用 |
 |---|---|---|---|---|
-| 1 | `agent/loop.py` 及同目录引擎模块 | ≈4818 行 | **手写 ReAct**，生产唯一引擎 | ✅ |
+| 1 | `agent/loop.py` 及同目录引擎模块 | 4956 行（14 文件，不含 `langgraph_impl/`） | **手写 ReAct**，生产唯一引擎 | ✅ |
 | 2 | `agent/langgraph_impl/` | 883 行 | **LangGraph A/B 对照** | ❌ 生产 0 引用 |
 | 3 | `ReAct_agent_loop_tool_schema.py`（根目录） | 单文件 | 原生 LangChain 教学脚本 | ❌ 不在链路 |
 
@@ -71,7 +71,7 @@
 | 索引 | `vector_index.py` 懒加载进内存 + numpy 精确余弦 | 56×1024 规模下精确计算比近似索引更快更准 |
 | Embedding | `embedding.py` 字符 n-gram MD5 → 1024 维 L2 归一 | 本机 Chroma 在 Python 3.12 新建空库即段错误（Rust 绑定，except 拦不住），改自研；Ollama 未安装故不用真模型 |
 | 召回策略 | `retrieval.py` 按句拆到最多 12 路查询后合并，`MIN_SCORE=0.20` | 整段拼接会稀释相似度（0.09 vs 单句 0.22），拆开才有召回 |
-| 评测 | `scripts/eval_retrieval.py` + 20 可答 / 4 覆盖外 | **hit@1 0.65、hit@3 0.75、hit@5 0.75、MRR 0.6917**；阈值 0.20 是扫描标定，不是凭感觉 |
+| 评测 | `backend/scripts/eval_retrieval.py` + 20 可答 / 4 覆盖外 | **hit@1 0.65、hit@3 0.75、hit@5 0.75、MRR 0.6917**；阈值 0.20 是扫描标定，不是凭感觉 |
 
 知识源：`luxury_sales/` 7 篇（品牌基础、产品基础、服务礼仪、需求挖掘、价值塑造、送礼策略、话术对照）。
 
@@ -81,19 +81,22 @@
 
 | 表 | 行数 | 作用 |
 |---|---|---|
-| `sales_trainees` | 44 | 学员（姓名 + 学号 + 班级，三列都已接通） |
+| `sales_trainees` | 50 | 学员（姓名 + 学号 + 班级，三列都已接通） |
 | `scenarios` | 9 | 5 个内置场景 + 同步来的场景 + `unknown` 哨兵 |
 | `customer_profiles` | 11 | 剧本细则：5 条生效（对应 5 个内置场景）+ 3 条历史画像（inactive）+ 1 条 `legacy_unknown` 哨兵（inactive）+ 2 条废弃画像（inactive） |
-| `sessions` | 67 | 一场演练；`agent_session_id` 桥接 JSON 会话；`customer_profile_id` 外键零孤儿 |
-| `turns` | 221 | 逐轮对话；6 个标签列统一用 NULL 表示"模型没说" |
-| `coach_reports` | 36 | 报告正文 + 总分 + 五维分 + 四段结构化列 + `citations` |
+| `sessions` | 73 | 一场演练；`agent_session_id` 桥接 JSON 会话；`customer_profile_id` 外键零孤儿 |
+| `turns` | 243 | 逐轮对话；6 个标签列统一用 NULL 表示"模型没说"；新增 `state_source` |
+| `coach_reports` | 43 | 报告正文 + 总分 + 五维分 + 四段结构化列 + `citations` |
 | `rag_chunks` | 56 | 知识切片 + float32 向量 |
 
-> 行数快照时间：2026-12-05 17:45（Asia/Shanghai）。
-> `sessions.status` 分布：`completed 40 / aborted 26 / active 1`。
+> 行数快照时间：2026-12-06 12:20（Asia/Shanghai）。
+> `sessions.status` 分布：`completed 46 / aborted 27 / active 0`。
 > `coach_reports.report_id` 最大 37 但只有 36 行——`report_id=16` 是一处历史空洞
 > （早期回填实验时删的），不是本轮改动造成的。
-> `turns.state_after` 非空 172 / 221（77.8%），`turns.objection` 非空 94。
+> `turns.state_after` 非空 194 / 243（79.8%），`turns.objection` 非空 94。
+> `turns.state_source` 分布：`model 20 / NULL 223`。NULL 全部是**加列之前**的历史轮次
+> （本轮新写的 20 轮全部来自模型），不是"模型这次没给"。
+> `sales_trainees` 里 37 个学员 `class_name` 仍为 NULL——见 13.4，**故意不编造**。
 > `coach_reports.total_score` 现已 **0 条 NULL**（见第十二节）。
 > 那 9 条历史 `active`（12:43–13:54 产生于"自动结束"修复**之前**）已用
 > `backend/scripts/reap_stale_sessions.py --minutes 80 --apply` 回收为 `aborted`，
@@ -527,3 +530,179 @@ SSE `done` 带 `auto_end=true`、**没有点过 `restart-btn`**、无错误横�
   检索命中并进 `citations`，噪声。修法是给 `rag_chunks` 加分类白名单。
 - **前端没展示 `evidence_quotes` / `strengths.detail`**：字段已落库，但报告页
   只显示 `weaknesses[].problem`，学员看不到"教练引了我哪句话"。
+
+---
+
+## 十三、优化轮次 3（2026-12-06，接在轮次 2 之后）
+
+轮次 2 的 12.6 列了四条遗留。本轮把它们全部落地，另外补了三处实测中暴露的问题。
+每条都有可复现的实测证据，判定口径写在下面，不靠"看起来对"。
+
+### 13.1 检索白名单：只让品牌知识进教练的上下文
+
+**问题**：`sales_rubric.md` 写的是**六维**评分体系，和契约的五维不一致；
+`rewrite_suggestion_examples.md` 曾是"价格异议怎么改写话术"的 top-1。
+这类文档进检索 → 进教练上下文 → 教练按六维打分，指标直接失真。
+
+**修法**：`backend/retrieval.py` 加 `BRAND_CATEGORIES = ("luxury_sales",)`，
+`search()` / `search_multi()` / `retrieval_for_evaluation()` 都接 `categories` 参数，
+新增 `_filter_categories()`。**三路召回都要过这一道**——专名通道不过滤的话，
+白名单形同虚设（实测里专名通道确实会命中 `general` 类文档）。
+
+**实测**：过滤前后指标完全一致 `hit@1=85% / hit@3=95% / MRR=0.892`，
+说明白名单没有误伤；阈值 0.20 时 20/20 题有资料、0/4 道覆盖外漏放。
+`POST /api/knowledge/search` 现在只返回 `category=luxury_sales`。
+
+### 13.2 状态标签：模型不听话时后端自己推导，但**留痕**
+
+**问题**：`turns.state_after` 缺失率 20%+。全靠模型标签，模型一走神统计就断。
+
+**修法**：`backend/routers/chat.py` 新增 `derive_customer_state(text, tags, prev_state, turn_index)`，
+规则顺序 = 模型标签 > `action:purchase` > `action:leave` > 成交关键词 > 负向情绪 >
+ objection→hesitant > signal/info→interested > 上一轮沿用(carried) > 首轮→observing > 空。
+
+`turns` 表新增 `state_source VARCHAR(16)`，取值 `model / derived / carried / NULL`。
+
+**为什么必须留痕**：如果"缺失就填 observing"，那"模型遵从率"和"状态覆盖率"
+就永远分不开——两个指标会被同一个兜底掩盖，一项改进会让另一项看起来也变好，
+最后没人说得清改动到底有没有用。**宁可状态缺失，也不要假的覆盖率。**
+
+**踩过的坑**：`[action:leave]` 一开始输给告别语关键词兜底
+（`detect_purchase_commitment("我先走了")` 返回 True），标签和关键词打架。
+改成**结构化标签优先**，并加了回归测试。
+
+**迁移**：`backend/scripts/migrate_add_state_source.py`（已在真库执行成功）。
+
+### 13.3 学员记录页：培训管理员终于能看见人
+
+**问题**：优化前 `GET /api/trainees` 返回的是 SPA 的 `index.html`。
+想查某个学员的历史，只能逐个姓名调 `/sessions/trainee/{name}/reports`。
+连"一共多少人、哪个班、谁没练过"都看不到。
+
+**修法**：
+- `backend/database.py` 新增 `list_trainees(limit, class_name, keyword)`（聚合子查询，
+  一次算完场次/完成数/报告数/最近得分/最近练习时间）+ `list_classes()`
+- 新增 `backend/routers/trainees.py`（`GET /api/trainees`、`GET /api/trainees/classes`）
+- 新增 `frontend/src/components/TraineeList.vue`：搜索 + 班级筛选 + 表格 + 展开看历史报告
+- `DemoHome.vue` 加「学员记录」入口，`App.vue` 加 `stage='trainees'`
+
+**实测**：`GET /api/trainees` 200 返回 JSON（含 session_count / report_count /
+latest_score）；`GET /api/trainees/classes` 200 返回 8 个班级 + 37 个未分班。
+
+### 13.4 班级字段：接通了，但存量**故意不编造**
+
+前端 `StudentInfoForm.vue` 班级改为**必填**；后端 API 仍保持可选
+（不破坏 `test_start_without_class_name_still_works`）。
+
+`backend/scripts/backfill_class_name.py` **强制要求显式 `--class`**，
+无参时 exit=2，不给默认班级。`--dry-run` 实测列出 37 个待补学员。
+
+**为什么存量不回填**：那 37 个多是测试/探针学员，真实班级名册在业务方手里。
+自动编一个"默认班级"会让"按班级统计"看起来有数据，实际是假的——
+比 NULL 更难发现。
+
+### 13.5 评价进度：从"一个阶段"到"一条时间线"
+
+**问题**：前端 1.5s 轮询一次，而 `retrieving` / `parsing` / `saving` 三个阶段
+都在 1 秒内走完——轮询天然会漏，用户看到的进度条永远停在"生成报告"，
+分不清"在算"和"卡死"。
+
+**修法**：`backend/eval_progress.py` 记录 `history`（每阶段进入时刻），
+`get()` 返回 `stages: [{stage,label,at,duration}]`。同阶段不重复入列，
+`finish()` 把 done/error 也入列，老条目无 history 时容错。
+
+**顺带修掉一个真 bug**：旧模板写的是 `stageIndex > s.index`，但 `stageList` 里
+根本没有 `index` 字段 → "已完成"样式**永远点不亮**。
+
+**实测**（真实评价 61.7s）：
+```
+loading 0.11s → retrieving 0.03s → writing 61.52s → parsing 0.00s → saving 0.08s → done
+```
+
+### 13.6 知识库可重建 + CI 兜底
+
+**问题**：知识库是手工灌进 Chroma 的。换个机器 clone 下来，`rag_chunks` 是空的，
+检索全线失效，而且**没有任何东西会告诉你**。
+
+**修法**：
+- `backend/scripts/ingest_knowledge.py`：从仓库 `luxury_sales/*.md` 重建 `rag_chunks`。
+  切片规则 = 按 H2 切；`chunk_id = source_path = <rel>#<idx>`；
+  `heading_path = "<H1> > <H2>"`；`content = "# H1\n## H2\n\n<正文>"`；category = 目录名；README 排除。
+  **`--check` 实测**：源文件解析 **56 条** / 库里 56 条 / 缺失 0 / 字段不一致 0 /
+  库里多出 0 条（逐字复刻历史 Chroma 切片）。
+- `backend/scripts/schema.sql`：7 张表，幂等 `IF NOT EXISTS`（已在真库执行验证，数据无损）。
+- `.github/workflows/ci.yml`：unit job（MySQL 8 service + schema.sql + ingest --rebuild +
+  pytest + 前端构建）+ e2e job（需 secrets，playwright，uvicorn 托管 dist）。
+
+**顺带补上的一个真问题（CI 模拟跑出来的）**：
+本地按 CI 的步骤（全新库 → schema.sql → ingest --rebuild → pytest）跑一遍，
+`test_methodology_docs_are_actually_reachable_without_filter` **失败**。
+根因：教练方法论那 3 篇的原始出处是 `project_class_all_ragplus` submodule 里的
+`workspace_coach/skills/coach_evaluation_skill/references/`，而该 submodule
+**不在 `.gitmodules` 里**（只有一条 gitlink，没有映射），CI 上根本拉不下来——
+于是 ingest 只能重建 53 条品牌切片，那 3 条 general 切片在 CI 里凭空消失，
+白名单的"反证"用例（不过滤时确实能命中 general）直接失败，
+**白名单的有效性在 CI 上等于没验证**。
+
+修法：把这 3 篇原样 vendored 进 `backend/data/general/`（内容逐字一致，
+`content == 原文件.strip()`），ingest 增加第二套规则
+（整篇一条、`chunk_id` 就是文件名、`heading_path` 为空、`category="general"`）。
+CI 模拟复跑：**349 passed**。
+
+### 13.7 报告页：把结构化字段真正显示出来（12.6 最后一条）
+
+**问题**：五维分、亮点、待改进、引用原句、示范话术**早就落库了**，
+但报告页只显示 `weaknesses[].problem` 一行标题。
+学员看不到"教练引了我哪句话"，等于没有溯源。
+
+**修法**：`frontend/src/components/EvaluationReport.vue` 补五个块
+（做得好 / 待改进 / 教练引用的你的原话 / 示范话术 / 引用资料），
+`App.vue` 新增 `citations` 透传。
+
+**浏览器实测**（Playwright 走完整链路：学员信息 → 选场景 → 对话 → 评价 → 报告页）：
+五个块 count 全为 1，条目数 亮点 2 / 待改进 6 / 原话 12 / 示范 6 / 资料 4，
+HTTP 无 4xx/5xx，JS 无报错。
+
+### 13.8 引用原句必须真的说过（实测中发现的真问题）
+
+**问题**：报告正文的引号里不只装学员/顾客说过的话——教练在「问题描述」里
+也会**转述**。实测 report_id=43 的 `evidence_quotes` 里有
+「经典、耐看、装电脑、通勤背也舒服」，这句**谁都没说过**，是教练的概括。
+标成"教练引用的你的原话"展示，学员会以为自己说过这句话。
+
+**修法**：`backend/report_parser.py` 新增 `filter_quotes_to_transcript(quotes, utterances)`。
+判定口径只有一条但可验证：去掉标点与空白后，这句话必须是某一轮对话原文的**子串**。
+教练的转述会引入新词，必然对不上，原样剔除。
+
+**全都被过滤光时返回空列表，而不是退回原列表**——退回等于把"可能是转述"的东西
+又标成"原话"。宁可这一块不显示，也不能给学员看错的证据。
+
+**实测**：report_id=43 的 7 条 → 6 条（掉的正是那句转述）；
+report_id=44 的 12 条**逐条核对全部命中 transcript**。
+复用路径（`reused=true`）也过这道关，否则历史报告照样显示错的。
+
+### 13.9 本轮实测汇总
+
+| 项 | 实测值 |
+|---|---|
+| `pytest -q` | **349 passed / 1 deselected**（35 个测试文件 / 33 个 `test_*.py` 模块） |
+| CI 模拟（全新库 → schema → ingest --rebuild → pytest） | **349 passed**，与线上库同结果 |
+| `npm run build` | `vite v5.4.21 ✓ 24 modules transformed`，`index-DVwmrtVe.js` 98.96 kB（gzip 38.89 kB） |
+| 真实评价 | HTTP 200，wall **61.7s**，`db_report_id=40`，`total_score=10.0`（= 五维和 2+3+1+2+2） |
+| 评价阶段时间线 | 6 阶段全部返回，`writing 61.52s` 占绝大部分 |
+| 自动结束 | 第 4 轮顾客说「就它了」→ `sessions.status=completed`、`ended_at` 已写 |
+| 状态来源 | 新写的 20 轮 `state_source='model'`（模型本轮全部遵从，无一条走兜底） |
+| 检索白名单 | `/api/knowledge/search` 返回全部 `category=luxury_sales` |
+| 知识库一致性 | `ingest_knowledge.py --check`：56/56，缺失 0 / 字段不一致 0 / 多出 0 |
+| 引用原句 | report 44 的 12 条逐条命中 transcript；report 43 的转述被剔除 |
+| 浏览器实测 | 五个报告块全部渲染，无 HTTP 错误、无 JS 错误 |
+
+### 13.10 这轮之后还剩什么
+
+- **37 个学员没有班级**：需要真实名册才能回填，脚本已备好（`--class` 必填）。
+- **历史轮次的 `state_source` 为 NULL**：加列之前写的，无法反推是模型给的还是推导的。
+  保持 NULL 而不是猜。
+- **`turns.state_after` 覆盖率 79.8%**：比优化前的 77.8% 略好，但仍有缺口。
+  本轮新增的 20 轮全部有值，说明**模型遵从率本身不低**，缺口集中在历史数据。
+- **存量报告的引用原句未回溯清洗**：库里 43 条报告里，早于本轮的仍带转述。
+  复用路径会临时过滤，但库里存的还是旧的——要彻底干净得跑一次回填脚本。
