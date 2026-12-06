@@ -193,7 +193,18 @@ class TestShell:
 
     def test_timeout(self, tool_ctx: ToolContext):
         """命令超时时返回超时提示，不崩溃。"""
-        result = execute_tool("shell", {"command": "ping -n 10 127.0.0.1", "timeout": 1}, tool_ctx)
+        # 原来用的是 `ping -n 10 127.0.0.1`，那是 Windows 语法（-n = 次数）。
+        # 在 Linux 上 -n 不是合法参数，且 runner 里 ping 没有 raw socket 权限，
+        # 会立刻以 exit 2 退出（"ping: record route: Operation not permitted"），
+        # 根本不会挂起——于是测试断言的"超时"永远不成立，在 CI 上必红。
+        # 改成用当前解释器 sleep：Windows/Linux 行为一致，且必然挂起。
+        # 只睡 3s：超时是 1s，但 shell=True 时被杀的是 shell 本身，
+        # 子进程仍持有 stdout 管道，communicate() 要等它退出才返回，
+        # 睡太久这条用例会白白拖慢整个测试套件。
+        import sys
+
+        hang = f'"{sys.executable}" -c "import time; time.sleep(3)"'
+        result = execute_tool("shell", {"command": hang, "timeout": 1}, tool_ctx)
         assert "[错误]" in result and "超时" in result
 
     def test_cwd_is_work_dir(self, tool_ctx: ToolContext, tmp_work_dir: Path):
