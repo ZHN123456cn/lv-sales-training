@@ -805,3 +805,62 @@ numpy 漏了，就是同一个坑又踩了一次。
 
 本地等价复现：全新库 `lv_ci_sim2` → `schema.sql` → `ingest_knowledge.py --rebuild`
 → `pytest -q` → **355 passed**（用完已 drop）。
+
+### 14.5 本地有 key，GitHub 为什么看不到
+
+"我的项目里不是有 apikey 吗"——有，在 `.env` 里：
+
+| 位置 | 状态 |
+|---|---|
+| 本地 `.env` → `AGENT_API_KEY` | 125 字符，✅（但 `.env` 在 `.gitignore` 里，只有这台机器能看到） |
+| GitHub 仓库 secrets | 修复前 **0 个** |
+
+GitHub Actions 跑在 GitHub 的服务器上，它只能读**仓库 secrets**，读不到任何机器的
+`.env`。所以 e2e job 每次都被 `if` 跳过——CI 里那条链路其实**从来没验证过**。
+
+用仓库的 public key 做 libsodium sealed box 加密后上传（密钥本身不出现在任何日志
+或 API 响应里），把 `.env` 里的三项注册成仓库 secret：
+
+```
+GET  /actions/secrets/public-key   → 拿 key_id + 公钥
+PUT  /actions/secrets/AGENT_API_KEY  → {encrypted_value, key_id}   HTTP 201
+```
+
+注册后仓库 secrets：`AGENT_API_KEY` / `AGENT_BASE_URL` / `AGENT_MODEL`。
+**key 是你上传的，删掉它只需在仓库设置里移除 secret**（或用同一套 API 删）。
+
+顺带补一处 CI 与生产不一致：`config.yaml` 被 gitignore，CI 上没有它 →
+`agent/config.py` 退回默认值，丢掉调优过的 `deadline 300` /
+`evaluation_timeout 240` / `max_retries 1`，于是"CI 里的后端"和"生产的后端"
+超时口径对不上。已把调优值同步进 `config.example.yaml`，CI 里
+`cp config.example.yaml config.yaml`。
+
+### 14.6 e2e 的第一个红灯：不是产品 bug，是脚本假设太硬
+
+secret 到位后 e2e job 第一次真跑起来，结果 **run 14 挂了**。翻日志：
+
+```
+AssertionError: 演练没有自动结束：.evaluation-card 未出现。
+最后一条顾客回复：（赶紧摆了摆手，有点不好意思地笑了）
+先别包，我还没决定呢。我就是太喜欢这款了，被你一说更心动了，但我还想再看看细节，别一时冲动。
+```
+
+顾客**没点头**。此时自动结束不触发是完全正确的行为——**产品逻辑没问题，
+是测试脚本假设"顾客每轮都会成交"**。同一个 commit 的 run 13 就通过了，
+差别只在 LLM 这次没配合。
+
+修法：固定 6 句脚本后面补 3 句收尾话术，顾客还在犹豫就继续推；
+顾客一点头，后端照样收口，**全程依然不点"结束演练"按钮**——
+这个用例要守的东西一点没变。
+
+**最终状态**（run 15 / run 16，两个分支）：
+
+| job | 结果 |
+|---|---|
+| 检查是否配置了 LLM key | success |
+| 单元测试 + 前端构建 | **success** |
+| **浏览器端到端（自动结束会话）** | **success**（GitHub 上真实跑，真实 LLM + 真实 Chromium） |
+
+本地同款：`pytest -m e2e` → **1 passed in 104.69s**，会话 74
+`status=completed`、`ended_at` 已写（15:28:35 开始 → 15:30:24 自动结束），
+全程没点"结束演练"。
