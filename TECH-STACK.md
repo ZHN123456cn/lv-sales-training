@@ -1,7 +1,7 @@
 # 技术栈清单（LV 门店销售培训系统）
 
 > 事实来源：当前仓库代码 + 运行时数据库，非设计稿。行数、数字均为实测。
-> 生成时间：2026-12-06（优化轮次 4 后修订）· 基线提交 `40651e4` + 四轮优化
+> 生成时间：2026-12-07（优化轮次 4 后修订）· 基线提交 `40651e4` + 四轮优化
 
 ## 一、这个系统是什么
 
@@ -633,6 +633,7 @@ loading 0.11s → retrieving 0.03s → writing 61.52s → parsing 0.00s → savi
 - `backend/scripts/schema.sql`：7 张表，幂等 `IF NOT EXISTS`（已在真库执行验证，数据无损）。
 - `.github/workflows/ci.yml`：unit job（MySQL 8 service + schema.sql + ingest --rebuild +
   pytest + 前端构建）+ e2e job（需 secrets，playwright，uvicorn 托管 dist）。
+  （这个文件写完之后**一次都没跑起来过**，四个致命问题见 14.4。）
 
 **顺带补上的一个真问题（CI 模拟跑出来的）**：
 本地按 CI 的步骤（全新库 → schema.sql → ingest --rebuild → pytest）跑一遍，
@@ -773,3 +774,34 @@ if full_path.startswith("api/"):
 「前端路由仍回 index.html」「静态资源仍可取」「dist 不存在不挂载」。
 
 **全量**：`pytest -q` → **355 passed / 1 deselected**（36 个测试文件）。
+
+### 14.4 顺带发现：CI 从来没绿过
+
+把上面的修复推上去之后，去 GitHub Actions 看流水线，发现 **CI 一次都没通过**：
+四次 push 对应四次运行，全部 `failure` 且 **0 个 job**——工作流文件根本没被加载。
+
+连续挖出四个独立问题，每一个都在"本地完全看不出来"的位置：
+
+| # | 症状 | 真因 | 修法 |
+|---|---|---|---|
+| 1 | 工作流文件 0 job 秒挂 | `jobs.<job_id>.if` 的可用上下文只有 `github`/`needs`/`vars`/`inputs`，**没有 `secrets`**。写了 `if: secrets.AGENT_API_KEY != ''` → 整个文件校验失败 | 加 `check_secrets` 前置 job，用 job 级 `env` 读 key，以 `outputs.has_key` 传给 e2e |
+| 2 | 单测 job 挂在 collection | `requirements.txt` **漏了 numpy**。本地是 Anaconda，numpy 环境自带，全绿；CI 只装 requirements.txt → `ModuleNotFoundError: No module named 'numpy'` | 补 `numpy>=1.26`（连同 `requests` 一起补全） |
+| 3 | checkout 报 exit 128 | 仓库挂着 `project_class_all_ragplus` 子模块指针（mode 160000），但**没有 `.gitmodules`** → `fatal: No url found for submodule path` | 删掉悬空 gitlink；那 3 篇教练方法论已 vendor 进 `backend/data/general/`，品牌 7 篇在 `luxury_sales/`，不丢内容 |
+| 4 | 单测 1 failed | `test_timeout` 用 `ping -n 10`（Windows 语法）。Linux runner 上 `-n` 非法且 ping 无 raw socket 权限，立刻 exit 2，断言的"超时"永远不成立 | 改用当前解释器 `sleep(3)`，Windows/Linux 行为一致 |
+
+第 2 条和 `requirements.txt` 里已有的那段注释是同一个道理，文件里其实已经写过一次：
+> "这两处是裸 import，不是 importorskip：漏装会让 pytest 在 collection 阶段直接 ImportError，
+> 于是'240 passed'只在装过它的那台机器上成立。必须列进来。"
+
+numpy 漏了，就是同一个坑又踩了一次。
+
+**修完后的实测**（GitHub Actions，run 9 / run 10）：
+
+| 项 | 结果 |
+|---|---|
+| `CI` 工作流 | **success**（单元测试 + 前端构建 job 全绿） |
+| `pages build and deployment` | **success**，`pages status: built`（第 3 条修复顺带修好的） |
+| `浏览器端到端` job | **skipped**——仓库没配 `AGENT_API_KEY` secret，按设计跳过而不是变红 |
+
+本地等价复现：全新库 `lv_ci_sim2` → `schema.sql` → `ingest_knowledge.py --rebuild`
+→ `pytest -q` → **355 passed**（用完已 drop）。
