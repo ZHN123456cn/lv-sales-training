@@ -39,6 +39,22 @@ MESSAGES = [
     "麻烦帮我包起来吧。",
 ]
 
+# 收尾话术：顾客还在犹豫时继续推。
+#
+# 为什么需要它：上面那 6 句只负责把对话推到"临门一脚"，但**顾客不一定
+# 每次都点头**。实测同一句"麻烦帮我包起来吧"，顾客这次答
+# "先别包，我还没决定呢……但我还想再看看细节"，下次就直接成交了。
+#
+# 关键：顾客没点头，**自动结束本来就不该触发**——所以这种失败是"脚本假设
+# 太强"，不是产品逻辑有问题（run 14 就死在这）。补收尾话术后，
+# 顾客一旦点头，后端照样收口，全程依然不点"结束演练"按钮，
+# 这个用例要守的东西一点没变。
+CLOSERS = [
+    "好的，那我就决定买这个了，麻烦帮我包起来。",
+    "我想清楚了，就它了，帮我包起来吧。",
+    "不用再考虑了，我现在就下单这个款。",
+]
+
 
 def _service_up(url: str) -> bool:
     import urllib.request
@@ -145,7 +161,8 @@ def test_practice_auto_ends_without_clicking_finish(page_factory):
 
     # 多轮对话，逼成交
     auto_fired = False
-    for msg in MESSAGES:
+    script = MESSAGES + CLOSERS
+    for idx, msg in enumerate(script):
         if page.locator(".evaluation-card").count():
             auto_fired = True
             break
@@ -158,7 +175,7 @@ def test_practice_auto_ends_without_clicking_finish(page_factory):
             if page.locator(".evaluation-card").count():
                 auto_fired = True
                 break
-            raise AssertionError(f"第 {MESSAGES.index(msg) + 1} 条消息没发出去: {exc}") from exc
+            raise AssertionError(f"第 {idx + 1} 条消息没发出去: {exc}") from exc
         try:
             # 阶段 1：确认本轮真的开始了（发送按钮变成 stop-btn）。
             # 少了这一步就会踩下面的坑：顾客气泡是**请求发出那一刻**就插入的，
