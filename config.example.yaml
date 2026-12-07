@@ -9,7 +9,19 @@ llm:
   model: "deepseek-chat"
   temperature: 0.7
   timeout: 60
-  max_retries: 3
+  # 重试次数从 3 降到 1：非流式调用是一次性读完整响应体，read timeout
+  # 命中就整次作废重来，3 次重试 = 最多 4 次尝试 = 4×timeout 的墙钟时间，
+  # 而且每次重试都从零重新生成（provider 慢时纯属烧钱）。
+  max_retries: 1
+  # 单次 LLM 调用的总时长上限（秒）。httpx 的 timeout 是"每次读"的空闲
+  # 超时，管不住"慢但最终成功"的长响应，所以要另有一个总闸门。
+  # 前端 /training/evaluate 的超时必须大于这个值，否则前端先放弃、
+  # 后端还在跑并写库 —— 同一场演练就会出两份报告。
+  deadline: 300
+  # 教练评价专用的单次读超时（秒）。评价要一次性读完一整篇长报告，
+  # 沿用对话的 60s 会把每次尝试都砍断（实测一次评价跑 4 次尝试、229s）。
+  # 必须小于 deadline，否则重试会把总时长顶穿。
+  evaluation_timeout: 240
   streaming: true                         # 启用流式输出
 
 agent:

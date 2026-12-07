@@ -150,6 +150,14 @@ jobs:
           mysql -h 127.0.0.1 -uroot -plvci lv_sales_training < backend/scripts/schema.sql
           python backend/scripts/ingest_knowledge.py --rebuild
 
+      - name: 准备 config.yaml
+        # config.yaml 在 .gitignore 里（可能含机器相关的私有配置），
+        # CI 上没有它 → agent/config.py 退回默认值，
+        # 就会丢掉调优过的 deadline 300 / evaluation_timeout 240 / max_retries 1，
+        # 于是"CI 里的后端"和"生产的后端"行为不一致（超时口径对不上）。
+        # 仓库里的 example 就是调优后的版本，直接复制成正式配置。
+        run: cp config.example.yaml config.yaml
+
       - name: 启动后端（同时托管前端 dist）
         run: |
           nohup python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 > backend.log 2>&1 &
