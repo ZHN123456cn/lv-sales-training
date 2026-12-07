@@ -1,0 +1,4 @@
+data/qdrant/
+data/chunks.jsonl
+data/result_compare.json
+__pycache__/

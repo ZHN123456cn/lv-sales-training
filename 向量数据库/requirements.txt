@@ -1,0 +1,6 @@
+# 本实验额外依赖（项目主 requirements.txt 不含）
+# 本地嵌入式 Qdrant，无需 Docker
+qdrant-client>=1.20.0
+# bge 编码走 transformers（项目已有 torch / transformers），无需 sentence-transformers
+# 注意：scipy<1.16 与 numpy 2.5 不兼容，会导致 transformers import 失败
+scipy>=1.16
