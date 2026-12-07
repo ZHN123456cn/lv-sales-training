@@ -71,3 +71,111 @@ python 03_eval.py             # 跑 24 题，输出上表 + data/result_compare.
 4. 能区分"排序质量"与"拒答能力"，不把两者混成一个"效果更好"
 
 这四点，比简历上写"熟悉 Milvus"更难被问穿。
+
+---
+
+# 第 4 步：Milvus 的分片 / 过滤 / 并发写
+
+> 目标：把"用过向量数据库"变成"验证过分片、过滤、并发写在真实引擎上的行为"。
+> 结果先说：**语义层验证通过，性能层在本机无法成立**，原因和证据如下。
+
+## 一、本机能力边界（先说不能做什么）
+
+milvus-lite 3.x 在 Windows 上有硬缺陷，三条都复现过：
+
+| 能力 | Lite 表现 | 证据 |
+|---|---|---|
+| `flush` / 持久化 | **必段错误** | exit 139；3.0 与 3.2.2 都复现；中文路径与纯 ASCII 路径都复现 |
+| 物理分片 `num_shards` | **被忽略** | 传 `num_shards=4`，`describe_collection` 返回 `num_shards=1` |
+| 标量索引 | **不支持** | `create_index only supports vector fields` |
+| 搜索性能 | **慢 3 个数量级** | 5 万条 × 512 维，P50 **2611ms**（真 Milvus 应 < 20ms） |
+
+排查过程（避免下次重复踩）：
+
+1. `faiss.write_index` 单独测试正常、`pyarrow.parquet` 单独写盘正常 → 不是这两个依赖的锅
+2. 换纯 ASCII 路径 → 段错误变成 `WinError 183`（`os.rename` 在 Windows 上不覆盖已存在文件）
+3. 打 `os.rename → os.replace` 补丁 → manifest 操作恢复，但 `flush` 仍段错误
+4. `MEMTABLE_SIZE_LIMIT=10000` 是模块常量，抬到 1e9 后**自动 flush 被抑制**，`insert + search` 可用
+
+所以本目录的实验脚本都带 `_milvus_win_compat.py` 两个补丁，**这是实验脚手架，不是生产代码**。
+真 Milvus 跑在 Linux/Docker，不需要这些补丁。
+
+## 二、语义验证：这些是真的（`05_milvus_semantics.py`）
+
+| 验证项 | 结果 | 说明 |
+|---|---|---|
+| 分区裁剪 | **生效** | 全库搜 10 条：luxury 2 / entry 8；`partition_names=["p_luxury"]` 搜 10 条：**luxury 10 / entry 0** |
+| 分区延迟 | 24.71ms → 21.05ms | 600 条规模下收益可忽略，符合预期（收益在百万级才显现） |
+| partition key 建表 | **成功** | `is_partition_key=['tenant']`，5 租户 1000 条 |
+| 租户隔离 | **生效** | `filter tenant=="store_2"` 返回 50 条，租户集合严格等于 `{store_2}` |
+| 复合过滤 | **正确** | `tenant + category + price > 2000` 三条件全部命中 |
+| IN / LIKE | **正确** | `tenant in [...]`、`category like "ba%"` 均无越界 |
+
+**注意**：partition（手动分区）与 partition key **互斥** —— 设了 partition key 再 `create_partition` 会直接报错，这是 Milvus 的设计，不是 bug。
+
+## 三、规模实验：数字在这里，但**不能拿去写简历**（`06_milvus_scale.py`）
+
+5 万条 × 512 维（`python 06_milvus_scale.py 50000`）：
+
+| 指标 | 实测 | 能不能用 |
+|---|---|---|
+| 写入吞吐 | 10.7s / 5 万条 = **4692 条/s** | ⚠️ 仅相对参考 |
+| 内存增量 | **+172MB**，是纯向量理论值（98MB）的 **1.76x** | ✅ 量级可信 |
+| 搜索 P50 | **2611ms** | ❌ Lite 的 Python 实现，不代表真 Milvus |
+| 单字段过滤代价 | +26ms | ❌ 同上 |
+| 三字段复合过滤 | +57ms | ❌ 同上 |
+
+1 万条（`python 06_milvus_scale.py 10000`）补了并发维度，结论更刺眼：
+
+| 并发 | 读 QPS | 读 P50 | 写 ops/s | 写 P99 |
+|---|---|---|---|---|
+| 1 线程 | 1.4 | 722ms | 556 | 6.9ms |
+| 2 线程 | 1.4 | 1351ms | **658（饱和）** | 4.2ms |
+| 4 线程 | 1.3 | 3112ms | 653 | 10.1ms |
+| 8 线程 | — | — | 638 | **23.0ms** |
+
+- **写并发在 2 线程就饱和**（650 ops/s 上限），再加线程只增加 P99
+- **读并发完全不 scale**：4 线程 P50 是 1 线程的 4.3 倍，等于串行排队
+- 原因：Lite 是单进程纯 Python 实现，gRPC 序列化 + 反序列化都在同一解释器里，GIL 锁死
+
+这组数字的正确用法是**反证**：它说明"真 Milvus 的并发能力不是白来的"，
+以及为什么嵌入式库不能拿去扛线上流量 —— 而不是"Milvus 只能跑 650 ops/s"。
+
+`1.76x` 这个系数有信息量：它说明"10 万条 × 768 维 ≈ 293MB 原始向量，实际驻留约 500MB"。
+但 2611ms 的延迟只能证明**Lite 不能用于性能评估**，不能证明 Milvus 慢。
+
+## 四、真 Milvus 方案（本机未执行，换环境可直接跑）
+
+```bash
+docker compose -f docker-compose.milvus.yml up -d     # etcd + minio + standalone
+python 07_milvus_docker.py --n 100000 --dim 768       # 分片/分区/标量索引/并发读写
+```
+
+`07_milvus_docker.py` 覆盖 6 项，全部是 Lite 做不到的：
+
+1. **`get_shards()` 读真实 shard 数**（验证 `num_shards=4` 是否产生 4 个 channel）
+2. **分区裁剪 + 延迟对比**（2000+2000 条，全库 vs 单分区）
+3. **partition key**（2 万条 / 10 租户 / 16 桶，HNSW 索引）
+4. **标量索引收益**（`INVERTED` + `STL_SORT` 的 有/无 对比，Lite 不支持）
+5. **并发写 1/2/4/8 线程**（每线程独立 client，测 ops/s + P50/P99）
+6. **并发读 1/2/4/8 线程**（HNSW `ef=64`，测 QPS + 尾延迟）
+
+**本机为什么没跑**：Docker Desktop 需要 WSL2，而 `wsl.exe` 被本机安全策略拦截（程序黑名单），
+Linux 容器起不来；且本机可用内存只有 3GB，standalone 三件套常驻需 4-5GB。
+这不是"没做"，是环境阻塞 —— 换一台 Linux 机器或解除 WSL 限制即可执行。
+
+## 五、简历口径：这一步能写什么
+
+**能写**（有证据）：
+> 验证 Milvus 分区与 partition key 的租户隔离语义，确认分区裁剪生效（全库召回混入 2/8 跨分区结果，限定分区后 10/10 命中）；
+> 定位 milvus-lite 在 Windows 上的 flush 段错误与 `num_shards` 失效，改用 Docker standalone 方案并给出可复现脚本。
+
+**不能写**：
+- ❌ "支撑 10 万条 / 百万级向量检索" —— 本机只验证到 5 万条，且延迟数字来自 Lite，不可外推
+- ❌ "Milvus 分片调优" —— `num_shards` 在 Lite 下恒为 1，真分片行为未实测
+- ❌ "QPS / P99 优化" —— 并发数据来自 Lite 的单进程实现，没有参考价值
+
+**这一段真正的价值**，是能回答"你怎么验证一个向量库适不适合你的场景"：
+先探能力边界（分片是否生效、标量索引是否支持），再测语义正确性，最后才是性能；
+而不是装完跑个 demo 就说"熟悉"。
+

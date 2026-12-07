@@ -4,3 +4,15 @@ qdrant-client>=1.20.0
 # bge 编码走 transformers（项目已有 torch / transformers），无需 sentence-transformers
 # 注意：scipy<1.16 与 numpy 2.5 不兼容，会导致 transformers import 失败
 scipy>=1.16
+
+# --- Milvus 实验（第 4 步）---
+# pymilvus 会传递引入 pandas/pyarrow；本机原有 pandas 3.1 与 numpy 2.5 兼容，
+# 但旧 pyarrow（编译于 numpy 1.x）会 ImportError: numpy.core.multiarray failed to import，
+# 需 pyarrow>=18。另：numexpr / bottleneck 也需 numpy 2 版本，否则 import pandas 时告警。
+pymilvus>=3.0
+pyarrow>=18
+# 仅在 Windows 下需要：pymilvus 的本地嵌入式模式依赖 milvus-lite。
+# 注意 milvus-lite 3.x 在 Windows 上 flush 段错误、num_shards 失效、无标量索引，
+# 只可用于语义验证；性能实验请用 docker-compose.milvus.yml 跑真 standalone。
+milvus-lite>=3.0
+psutil>=5.9
